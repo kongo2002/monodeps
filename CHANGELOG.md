@@ -1,16 +1,12 @@
 # Changelog
 
-## 1.8.1
-
-2026-07-27
+## 1.8.1 - 2026-07-27
 
 - improvement: flutter git dependencies (introduced in 1.7.0) are more strict
   now, only considering non-tagged dependencies
 
 
-## 1.8.0
-
-2026-07-23
+## 1.8.0 - 2026-07-23
 
 - feature: basic Rust support via `Cargo.toml`
 - feature: basic Python support via `uv`
@@ -20,9 +16,7 @@
 - internal: upgrade dependencies
 
 
-## 1.7.0
-
-2026-05-25
+## 1.7.0 - 2026-05-25
 
 - feature: support for git dependencies in flutter (configured via
   `.monodeps.yaml`)
@@ -30,9 +24,7 @@
   [DOT format](https://graphviz.org/doc/info/lang.html)
 
 
-## 1.6.0
-
-2026-01-11
+## 1.6.0 - 2026-01-11
 
 - feature: support specifying dependencies from repository root
 - feature: support regex dependencies
@@ -40,27 +32,21 @@
 - feature: support for `global.json` in .NET
 
 
-## 1.5.0
-
-2025-12-11
+## 1.5.0 - 2025-12-11
 
 - feature: very basic `Makefile` support
 - feature: support `--all` flag
 - internal: increase test coverage
 
 
-## 1.4.0
-
-2025-12-01
+## 1.4.0 - 2025-12-01
 
 - feature: support dependency overrides, font and asset references in flutter
 - feature: support submodules (i.e. `mod`) in justfiles
 - internal: upgrade dependencies
 
 
-## 1.3.0
-
-2025-11-18
+## 1.3.0 - 2025-11-18
 
 - feature: add justfile support
 - improvement: support directory configuration files in .NET (e.g.
@@ -70,16 +56,12 @@
 - internal: upgrade dependencies
 
 
-## 1.2.1
-
-2025-11-11
+## 1.2.1 - 2025-11-11
 
 - improvement: handle multiple service root files in the same directory
 
 
-## 1.2.0
-
-2025-11-10
+## 1.2.0 - 2025-11-10
 
 - feature: add basic protobuf support
 - feature: add basic node support
@@ -87,9 +69,7 @@
 - improvement: add relative path output (`--relative`)
 
 
-## 1.1.0
-
-2025-11-02
+## 1.1.0 - 2025-11-02
 
 - feature: add flutter support
 - feature: add kustomize support
@@ -100,8 +80,6 @@
 - internal: upgrade dependencies
 
 
-## 1.0.0
-
-2025-07-26
+## 1.0.0 - 2025-07-26
 
 - initial release
