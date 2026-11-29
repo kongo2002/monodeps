@@ -1,12 +1,13 @@
+---
 name: Rust
 
-on:
+"on":
   push:
-    branches: [ master ]
+    branches: [master]
     tags:
       - "v*.*.*"
   pull_request:
-    branches: [ master ]
+    branches: [master]
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,22 +20,23 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-    - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-    - uses: dtolnay/rust-toolchain@stable
-      with:
-        components: rustfmt, clippy
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
-    - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
 
-    - name: fmt
-      run: cargo fmt --all -- --check
+      - name: fmt
+        run: cargo fmt --all -- --check
 
-    - name: clippy
-      run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: clippy
+        run: >-
+          cargo clippy --locked --all-targets --all-features -- -D warnings
 
-    - name: test
-      run: cargo test --locked --all-features
+      - name: test
+        run: cargo test --locked --all-features
 
   create-release:
     if: startsWith(github.ref, 'refs/tags/')
@@ -44,16 +46,16 @@ jobs:
       contents: write
 
     steps:
-    - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-    - uses: taiki-e/create-gh-release-action@v1
-      with:
-        changelog: CHANGELOG.md
+      - uses: taiki-e/create-gh-release-action@v1
+        with:
+          changelog: CHANGELOG.md
 
   build:
-    # create-release is skipped for non-tag pushes, which must not skip the build
+    # create-release is skipped on non-tag pushes; the build must still run
     if: ${{ !failure() && !cancelled() }}
-    needs: [ check, create-release ]
+    needs: [check, create-release]
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}
     permissions:
@@ -63,59 +65,83 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { target: aarch64-unknown-linux-gnu   , os: ubuntu-24.04  , build-tool: cross }
-          - { target: arm-unknown-linux-gnueabihf , os: ubuntu-24.04  , build-tool: cross }
-          - { target: arm-unknown-linux-musleabihf, os: ubuntu-24.04  , build-tool: cross }
-          - { target: i686-unknown-linux-gnu      , os: ubuntu-24.04  , build-tool: cross }
-          - { target: i686-unknown-linux-musl     , os: ubuntu-24.04  , build-tool: cross }
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04
+            build-tool: cross
+          - target: arm-unknown-linux-gnueabihf
+            os: ubuntu-24.04
+            build-tool: cross
+          - target: arm-unknown-linux-musleabihf
+            os: ubuntu-24.04
+            build-tool: cross
+          - target: i686-unknown-linux-gnu
+            os: ubuntu-24.04
+            build-tool: cross
+          - target: i686-unknown-linux-musl
+            os: ubuntu-24.04
+            build-tool: cross
           # the macos-15 image is arm64 based
-          - { target: aarch64-apple-darwin        , os: macos-15      , build-tool: cargo }
-          # the macos-15-intel image is x86-64 based (apparently the last supported one on github)
-          - { target: x86_64-apple-darwin         , os: macos-15-intel, build-tool: cargo }
-          # cross even for the host target: links against an older glibc than the runner's
-          - { target: x86_64-unknown-linux-gnu    , os: ubuntu-24.04  , build-tool: cross }
-          - { target: x86_64-unknown-linux-musl   , os: ubuntu-24.04  , build-tool: cross }
+          - target: aarch64-apple-darwin
+            os: macos-15
+            build-tool: cargo
+          # the macos-15-intel image is x86-64 based
+          # (apparently the last supported one on github)
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            build-tool: cargo
+          # cross for the host target too: links against an older glibc
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            build-tool: cross
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            build-tool: cross
 
     steps:
-    - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-    - uses: dtolnay/rust-toolchain@stable
-      with:
-        target: ${{ matrix.job.target }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          target: ${{ matrix.job.target }}
 
-    - uses: Swatinem/rust-cache@v2
-      with:
-        key: ${{ matrix.job.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.job.target }}
 
-    - name: Install cross
-      if: matrix.job.build-tool == 'cross'
-      uses: taiki-e/install-action@v2
-      with:
-        tool: cross
+      - name: Install cross
+        if: matrix.job.build-tool == 'cross'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
 
-    - name: Extract crate version
-      shell: bash
-      run: echo "PROJECT_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)" >> "$GITHUB_ENV"
+      - name: Extract crate version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          echo "PROJECT_VERSION=${version}" >> "$GITHUB_ENV"
 
-    - name: Run monodeps
-      shell: bash
-      run: ${{ matrix.job.build-tool }} run --locked --release --target=${{ matrix.job.target }} -- -h
+      - name: Run monodeps
+        shell: bash
+        env:
+          BUILD_TOOL: ${{ matrix.job.build-tool }}
+          TARGET: ${{ matrix.job.target }}
+        run: $BUILD_TOOL run --locked --release --target="$TARGET" -- -h
 
-    - name: Package and publish
-      id: package
-      uses: taiki-e/upload-rust-binary-action@v1
-      with:
-        bin: monodeps
-        target: ${{ matrix.job.target }}
-        build-tool: ${{ matrix.job.build-tool }}
-        locked: true
-        archive: $bin-v${{ env.PROJECT_VERSION }}-$target
-        include: README.md,LICENSE
-        dry-run: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        dry-run-intended: true
+      - name: Package and publish
+        id: package
+        uses: taiki-e/upload-rust-binary-action@v1
+        with:
+          bin: monodeps
+          target: ${{ matrix.job.target }}
+          build-tool: ${{ matrix.job.build-tool }}
+          locked: true
+          archive: $bin-v${{ env.PROJECT_VERSION }}-$target
+          include: README.md,LICENSE
+          dry-run: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          dry-run-intended: true
 
-    - name: Artifact upload
-      uses: actions/upload-artifact@v7
-      with:
-        name: ${{ steps.package.outputs.tar }}
-        path: ${{ steps.package.outputs.tar }}
+      - name: Artifact upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.tar }}
+          path: ${{ steps.package.outputs.tar }}
