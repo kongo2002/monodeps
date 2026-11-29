@@ -1,20 +1,25 @@
+---
 name: Rust
 
-on:
+"on":
   push:
-    branches: [ master ]
+    branches: [master]
 
 jobs:
   coverage:
     runs-on: ubuntu-24.04
 
     steps:
-    - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-    - name: Install Tarpaulin
-      uses: taiki-e/install-action@v2
-      with:
-        tool: cargo-tarpaulin
+      - name: Install Tarpaulin
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-tarpaulin
 
-    - name: Run Coverage
-      run: cargo tarpaulin --engine llvm --follow-exec --post-test-delay 10 --coveralls ${{ secrets.COVERALLS_REPO_TOKEN }}
+      - name: Run Coverage
+        env:
+          COVERALLS_REPO_TOKEN: ${{ secrets.COVERALLS_REPO_TOKEN }}
+        run: >-
+          cargo tarpaulin --engine llvm --follow-exec --post-test-delay 10
+          --coveralls "$COVERALLS_REPO_TOKEN"
