@@ -11,6 +11,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -33,113 +36,86 @@ jobs:
     - name: test
       run: cargo test --locked --all-features
 
+  create-release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: taiki-e/create-gh-release-action@v1
+      with:
+        changelog: CHANGELOG.md
+
   build:
+    # create-release is skipped for non-tag pushes, which must not skip the build
+    if: ${{ !failure() && !cancelled() }}
+    needs: [ check, create-release ]
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}
+    permissions:
+      contents: write
 
     strategy:
       fail-fast: false
       matrix:
         job:
-          - { id: aarch64-unknown-linux-gnu   , target: aarch64-unknown-linux-gnu   , os: ubuntu-24.04, use-cross: true }
-          - { id: arm-unknown-linux-gnueabihf , target: arm-unknown-linux-gnueabihf , os: ubuntu-24.04, use-cross: true }
-          - { id: arm-unknown-linux-musleabihf, target: arm-unknown-linux-musleabihf, os: ubuntu-24.04, use-cross: true }
-          - { id: i686-unknown-linux-gnu      , target: i686-unknown-linux-gnu      , os: ubuntu-24.04, use-cross: true }
-          - { id: i686-unknown-linux-musl     , target: i686-unknown-linux-musl     , os: ubuntu-24.04, use-cross: true }
+          - { target: aarch64-unknown-linux-gnu   , os: ubuntu-24.04  , build-tool: cross }
+          - { target: arm-unknown-linux-gnueabihf , os: ubuntu-24.04  , build-tool: cross }
+          - { target: arm-unknown-linux-musleabihf, os: ubuntu-24.04  , build-tool: cross }
+          - { target: i686-unknown-linux-gnu      , os: ubuntu-24.04  , build-tool: cross }
+          - { target: i686-unknown-linux-musl     , os: ubuntu-24.04  , build-tool: cross }
           # the macos-15 image is arm64 based
-          - { id: aarch64-apple-darwin        , target: aarch64-apple-darwin        , os: macos-15                      }
+          - { target: aarch64-apple-darwin        , os: macos-15      , build-tool: cargo }
           # the macos-15-intel image is x86-64 based (apparently the last supported one on github)
-          - { id: x86_64-apple-darwin         , target: x86_64-apple-darwin         , os: macos-15-intel                }
-          - { id: x86_64-unknown-linux-gnu    , target: x86_64-unknown-linux-gnu    , os: ubuntu-24.04, use-cross: true }
-          - { id: x86_64-unknown-linux-musl   , target: x86_64-unknown-linux-musl   , os: ubuntu-24.04, use-cross: true }
-    env:
-      BUILD_CMD: cargo
+          - { target: x86_64-apple-darwin         , os: macos-15-intel, build-tool: cargo }
+          # cross even for the host target: links against an older glibc than the runner's
+          - { target: x86_64-unknown-linux-gnu    , os: ubuntu-24.04  , build-tool: cross }
+          - { target: x86_64-unknown-linux-musl   , os: ubuntu-24.04  , build-tool: cross }
 
     steps:
-    - uses: actions/checkout@v5
+    - uses: actions/checkout@v7
 
-    - name: Install prerequisites
-      shell: bash
-      run: |
-        case ${{ matrix.job.target }} in
-          arm-unknown-linux-*) sudo apt-get -y update ; sudo apt-get -y install gcc-arm-linux-gnueabihf ;;
-          aarch64-unknown-linux-gnu) sudo apt-get -y update ; sudo apt-get -y install gcc-aarch64-linux-gnu ;;
-        esac
-        case ${{ matrix.job.os }} in
-          ubuntu-*) sudo apt-get -y install libssl-dev ;;
-        esac
-
-    - name: Extract crate information
-      shell: bash
-      run: |
-        echo "PROJECT_NAME=$(sed -n 's/^name = "\(.*\)"/\1/p' Cargo.toml | head -n1)" >> "$GITHUB_ENV"
-        echo "PROJECT_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)" >> "$GITHUB_ENV"
-        echo "PROJECT_MAINTAINER=$(sed -n 's/^authors = \["\(.*\)"\]/\1/p' Cargo.toml)" >> "$GITHUB_ENV"
-        echo "PROJECT_HOMEPAGE=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_ENV"
-
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@stable
       with:
-        toolchain: stable
         target: ${{ matrix.job.target }}
 
-    - name: Show version information
-      shell: bash
-      run: |
-        gcc --version || true
-        rustup -V
-        rustup toolchain list
-        rustup default
-        cargo -V
-        rustc -V
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ matrix.job.target }}
 
     - name: Install cross
-      if: matrix.job.use-cross
+      if: matrix.job.build-tool == 'cross'
       uses: taiki-e/install-action@v2
       with:
         tool: cross
 
-    - name: Overwrite build command env variable
-      if: matrix.job.use-cross
+    - name: Extract crate version
       shell: bash
-      run: echo "BUILD_CMD=cross" >> "$GITHUB_ENV"
-
-    - name: Build release
-      shell: bash
-      run: $BUILD_CMD build --locked --release --target=${{ matrix.job.target }}
+      run: echo "PROJECT_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)" >> "$GITHUB_ENV"
 
     - name: Run monodeps
       shell: bash
-      run: $BUILD_CMD run --locked --release --target=${{ matrix.job.target }} -- -h
+      run: ${{ matrix.job.build-tool }} run --locked --release --target=${{ matrix.job.target }} -- -h
 
-    - name: Create archive
+    - name: Package and publish
       id: package
-      shell: bash
-      run: |
-        PKG_BASENAME=${PROJECT_NAME}-v${PROJECT_VERSION}-${{ matrix.job.id }}
-        PKG_NAME=${PKG_BASENAME}.tar.gz
-        PKG_STAGING="output"
-        ARCHIVE_DIR="${PKG_STAGING}/package/"
-        mkdir -p "${ARCHIVE_DIR}"
-        cp "target/${{ matrix.job.target }}/release/${{ env.PROJECT_NAME }}" "$ARCHIVE_DIR"
-        cp "README.md" "LICENSE" "$ARCHIVE_DIR"
-        pushd "${ARCHIVE_DIR}/" >/dev/null
-        tar czf "../${PKG_NAME}" *
-        popd >/dev/null
-        echo "PKG_NAME=${PKG_NAME}" >> "$GITHUB_OUTPUT"
-        echo "PKG_PATH=${PKG_STAGING}/${PKG_NAME}" >> "$GITHUB_OUTPUT"
+      uses: taiki-e/upload-rust-binary-action@v1
+      with:
+        bin: monodeps
+        target: ${{ matrix.job.target }}
+        build-tool: ${{ matrix.job.build-tool }}
+        locked: true
+        archive: $bin-v${{ env.PROJECT_VERSION }}-$target
+        include: README.md,LICENSE
+        dry-run: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        dry-run-intended: true
 
     - name: Artifact upload
-      uses: actions/upload-artifact@master
+      uses: actions/upload-artifact@v7
       with:
-        name: ${{ steps.package.outputs.PKG_NAME }}
-        path: ${{ steps.package.outputs.PKG_PATH }}
-
-    - name: Publish release
-      uses: softprops/action-gh-release@v2
-      if: startsWith(github.ref, 'refs/tags/')
-      with:
-        files: |
-          ${{ steps.package.outputs.PKG_PATH }}
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        name: ${{ steps.package.outputs.tar }}
+        path: ${{ steps.package.outputs.tar }}
