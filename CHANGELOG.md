@@ -1,5 +1,17 @@
 # Changelog
 
+
+## 2.0.0 - 2026-11-29
+
+- breaking: remove `Buildfile.yaml` support
+- feature: respect `.gitignore` files
+- improvement: massively reduce file system operations
+- improvement: `validate` has the exact same flow as regular analysis
+- improvement: stop Go analysis after first declaration
+- internal: update Github workflows - integrate changelog in release
+- internal: update dependencies
+
+
 ## 1.8.1 - 2026-07-27
 
 - improvement: flutter git dependencies (introduced in 1.7.0) are more strict

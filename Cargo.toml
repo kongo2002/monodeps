@@ -3,7 +3,7 @@ authors = ["kongo2002 <kongo2002@gmail.com>"]
 repository = "https://github.com/kongo2002/monodeps"
 description = "change detection CLI for mono-repository setups"
 name = "monodeps"
-version = "1.8.1"
+version = "2.0.0"
 edition = "2024"
 
 [dependencies]
