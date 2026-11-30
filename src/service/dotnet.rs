@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -37,6 +38,22 @@ impl DirectoryFile {
 }
 
 const THIS_FILE_DIR: &str = "$(MSBuildThisFileDirectory)";
+const PROJECT_DIR: &str = "$(MSBuildProjectDirectory)";
+
+#[derive(Clone, Copy)]
+struct MsBuildDirs<'a> {
+    this_file: &'a Path,
+    project: &'a Path,
+}
+
+impl<'a> MsBuildDirs<'a> {
+    fn project(dir: &'a Path) -> Self {
+        Self {
+            this_file: dir,
+            project: dir,
+        }
+    }
+}
 
 struct Import {
     service_dir: String,
@@ -60,8 +77,8 @@ impl DotnetAnalyzer {
         })
     }
 
-    fn extract_proto_includes(&self, doc: &Document, file_dir: &Path) -> Result<Vec<String>> {
-        Ok(select_paths(&self.proto_includes, doc, file_dir)?
+    fn extract_proto_includes(&self, doc: &Document, dirs: MsBuildDirs) -> Result<Vec<String>> {
+        Ok(select_paths(&self.proto_includes, doc, dirs)?
             .iter()
             .flat_map(|include| include.split(';'))
             .map(str::trim)
@@ -75,10 +92,10 @@ impl DotnetAnalyzer {
     fn extract_project_references(
         &self,
         doc: &Document,
-        file_dir: &Path,
+        dirs: MsBuildDirs,
         package_namespaces: &[String],
     ) -> Result<Vec<String>> {
-        Ok(select_paths(&self.proj_refs, doc, file_dir)?
+        Ok(select_paths(&self.proj_refs, doc, dirs)?
             .into_iter()
             .flat_map(|include| extract_project_dir(&include))
             .filter(|import| {
@@ -104,24 +121,33 @@ impl DotnetAnalyzer {
             .ok_or_else(|| anyhow!("invalid directory file '{}'", dir_file.display()))?;
 
         let mut dependencies = Vec::new();
+        let mut seen = HashSet::new();
 
-        // imports are relative to the importing file
-        for import in select_paths(&self.imports, &doc, &file_dir)? {
-            dependencies.push(DepPattern::plain(import, &file_dir)?);
-        }
+        for project_dir in project_dirs {
+            let dirs = MsBuildDirs {
+                this_file: &file_dir,
+                project: project_dir,
+            };
 
-        // everything else is evaluated relative to the importing project
-        let project_relative = self
-            .extract_project_references(&doc, &file_dir, package_namespaces)?
-            .into_iter()
-            .chain(select_paths(&self.rule_sets, &doc, &file_dir)?);
+            // imports are relative to the importing file
+            let imports = select_paths(&self.imports, &doc, dirs)?
+                .into_iter()
+                .map(|import| (import, file_dir.as_path()));
 
-        for path in project_relative {
-            if Path::new(&path).is_absolute() {
-                dependencies.push(DepPattern::plain(&path, &file_dir)?);
-            } else {
-                for project_dir in project_dirs {
-                    dependencies.push(DepPattern::plain(&path, project_dir)?);
+            // everything else is evaluated relative to the importing project
+            let project_relative = self
+                .extract_project_references(&doc, dirs, package_namespaces)?
+                .into_iter()
+                .chain(select_paths(&self.rule_sets, &doc, dirs)?)
+                .map(|path| (path, project_dir.as_path()));
+
+            for (path, base_dir) in imports.chain(project_relative) {
+                let dependency = DepPattern::plain(path, base_dir)?;
+                if dependency
+                    .plain_path()
+                    .is_some_and(|plain| seen.insert(plain.to_owned()))
+                {
+                    dependencies.push(dependency);
                 }
             }
         }
@@ -158,10 +184,11 @@ impl LanguageAnalyzer for DotnetAnalyzer {
             let file_content = std::fs::read_to_string(*file)?;
             let parsed_xml = parse_xml(&file_content)?;
             let doc = parsed_xml.as_document();
+            let dirs = MsBuildDirs::project(&project_dir);
             let imports = self
-                .extract_project_references(&doc, &project_dir, package_namespaces)?
+                .extract_project_references(&doc, dirs, package_namespaces)?
                 .into_iter()
-                .chain(self.extract_proto_includes(&doc, &project_dir)?);
+                .chain(self.extract_proto_includes(&doc, dirs)?);
 
             for import in imports {
                 collected_imports.push(DepPattern::plain(&import, &project_dir)?);
@@ -206,14 +233,16 @@ fn parse_xml(content: &str) -> Result<Package> {
     Ok(sxd_document::parser::parse(bom_stripped)?)
 }
 
-fn select_paths(xpath: &XPath, doc: &Document, file_dir: &Path) -> Result<Vec<String>> {
+fn select_paths(xpath: &XPath, doc: &Document, dirs: MsBuildDirs) -> Result<Vec<String>> {
     let context = Context::new();
     let nodes = match xpath.evaluate(&context, doc.root())? {
         sxd_xpath::Value::Nodeset(nodeset) => nodeset.document_order(),
         _ => vec![],
     };
 
-    let this_file_dir = format!("{}{}", file_dir.display(), std::path::MAIN_SEPARATOR);
+    // in contrast to `$(MSBuildProjectDirectory)` this one includes a trailing separator
+    let this_file_dir = format!("{}{}", dirs.this_file.display(), std::path::MAIN_SEPARATOR);
+    let project_dir = dirs.project.display().to_string();
 
     Ok(nodes
         .into_iter()
@@ -222,7 +251,8 @@ fn select_paths(xpath: &XPath, doc: &Document, file_dir: &Path) -> Result<Vec<St
                 &node
                     .string_value()
                     .trim()
-                    .replace(THIS_FILE_DIR, &this_file_dir),
+                    .replace(THIS_FILE_DIR, &this_file_dir)
+                    .replace(PROJECT_DIR, &project_dir),
             )
         })
         // any other MSBuild property cannot be resolved
@@ -261,7 +291,7 @@ mod tests {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
 
-    use super::{DotnetAnalyzer, parse_xml};
+    use super::{DotnetAnalyzer, MsBuildDirs, parse_xml};
 
     const CSPROJ01: &str = include_str!("../../tests/resources/dotnet_proj01.csproj");
 
@@ -269,7 +299,11 @@ mod tests {
         let analyzer = DotnetAnalyzer::new().unwrap();
         let parsed = parse_xml(CSPROJ01).unwrap();
         let mut extracted = analyzer
-            .extract_project_references(&parsed.as_document(), Path::new("/repo"), namespaces)
+            .extract_project_references(
+                &parsed.as_document(),
+                MsBuildDirs::project(Path::new("/repo")),
+                namespaces,
+            )
             .unwrap();
 
         // for stable comparison
@@ -304,7 +338,10 @@ mod tests {
         let analyzer = DotnetAnalyzer::new().unwrap();
         let parsed = parse_xml(CSPROJ01).unwrap();
         let extracted = analyzer
-            .extract_proto_includes(&parsed.as_document(), Path::new("/repo"))
+            .extract_proto_includes(
+                &parsed.as_document(),
+                MsBuildDirs::project(Path::new("/repo")),
+            )
             .unwrap();
 
         assert_eq!(
@@ -328,6 +365,7 @@ mod tests {
             &props,
             r#"<Project>
   <Import Project="common.props" />
+  <Import Project="$(MSBuildProjectDirectory)\project.props" />
   <Import Project="$(MSBuildToolsPath)\unresolvable.props" />
   <PropertyGroup>
     <CodeAnalysisRuleSet>$(MSBuildThisFileDirectory)\StyleCop.ruleset</CodeAnalysisRuleSet>
@@ -340,11 +378,14 @@ mod tests {
         )
         .unwrap();
 
-        let project_dir = root.join("services").join("Service");
+        let services = root.join("services");
+        let project_dirs = [services.join("Service"), services.join("Other")];
         let analyzer = DotnetAnalyzer::new().unwrap();
         let deps = analyzer
-            .directory_file_references(&props, std::slice::from_ref(&project_dir), &[])
+            .directory_file_references(&props, &project_dirs, &[])
             .unwrap();
+
+        assert_eq!(deps.len(), 6, "no duplicate dependencies");
 
         let actual: HashSet<_> = deps
             .iter()
@@ -354,7 +395,9 @@ mod tests {
             root.join("common.props"),
             root.join("StyleCop.ruleset"),
             root.join("shared").join("Analyzers"),
-            root.join("services").join("Sibling"),
+            services.join("Sibling"),
+            services.join("Service").join("project.props"),
+            services.join("Other").join("project.props"),
         ]
         .into_iter()
         .collect();
