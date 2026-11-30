@@ -89,6 +89,22 @@ Go to the [releases page][releases], expand the list of assets and download a
 ready-to-run binary.
 
 
+## Usage
+
+```console
+monodeps [OPERATION] [OPTIONS]
+```
+
+ | Operation       | Description                                                |
+ | ---             | ---                                                        |
+ | `dependencies`  | services to build for the changed files on STDIN (default) |
+ | `validate PATH` | dependencies of the service owning `PATH`                  |
+ | `graph`         | service dependency graph in dot format                     |
+
+Run `monodeps --help` for all options, e.g. `--output` or `--verbose` to show
+what triggered each build.
+
+
 ## Configuration
 
 In terms of configuration there are two components: a global, optional
@@ -126,8 +142,8 @@ dependencies:
 # service directory are considered.
 #
 # Currently supported: go/golang, csharp/dotnet, dart/flutter, kustomize,
-#                      js/javascript, proto, buf, justfile, makefile,
-#                      python/uv, rust/cargo
+#                      js/javascript, proto, buf, just/justfile,
+#                      make/makefile, python/uv, rust/cargo
 languages:
   - go
 ```
@@ -136,8 +152,10 @@ languages:
 ### Global configuration
 
 The global configuration file, `.monodeps.yaml`, is by default expected in the
-mono-repository root directory. The file is optional but allows to configure a
-few additional aspects of monodeps:
+current working directory, regardless of `--target`. Use `--config` to point to
+a different location. The file is optional but allows to configure a few
+additional aspects of monodeps. Paths in it are resolved from the target
+directory:
 
 ```yaml
 # You can specify a list of "global" dependencies that means a change to any of
