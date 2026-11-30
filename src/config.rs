@@ -88,6 +88,7 @@ impl Config {
             Language::Makefile => true,
             Language::Python => true,
             Language::Rust => true,
+            Language::Buf => true,
         }
     }
 }
@@ -219,10 +220,11 @@ pub enum Language {
     Makefile,
     Python,
     Rust,
+    Buf,
 }
 
 impl Language {
-    pub const VALUES: [Self; 10] = [
+    pub const VALUES: [Self; 11] = [
         Self::Golang,
         Self::Dotnet,
         Self::Flutter,
@@ -233,6 +235,7 @@ impl Language {
         Self::Makefile,
         Self::Python,
         Self::Rust,
+        Self::Buf,
     ];
 }
 
@@ -249,6 +252,7 @@ impl Display for Language {
             Language::Makefile => f.write_str("makefile"),
             Language::Python => f.write_str("python"),
             Language::Rust => f.write_str("rust"),
+            Language::Buf => f.write_str("buf"),
         }
     }
 }
@@ -269,6 +273,7 @@ impl TryFrom<&str> for Language {
             "just" | "justfile" => Ok(Language::Justfile),
             "python" | "uv" => Ok(Language::Python),
             "rust" | "cargo" => Ok(Language::Rust),
+            "buf" => Ok(Language::Buf),
             unknown => Err(format!("unknown language: {}", unknown)),
         }
     }

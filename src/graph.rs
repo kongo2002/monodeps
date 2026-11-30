@@ -20,6 +20,7 @@ pub fn calculate(opts: Opts) -> Result<()> {
         let deps = svc
             .auto_dependencies
             .iter()
+            .filter(|auto| auto.includes_owning_service())
             .map(|auto| &auto.pattern)
             .chain(svc.depsfile.dependencies.iter());
 

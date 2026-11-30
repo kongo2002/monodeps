@@ -134,7 +134,9 @@ fn service_has_peer_dependency<'a>(
         }
 
         for dep in &service.auto_dependencies {
-            if dep.pattern.is_matched_by(&changed_file.canonicalized) {
+            if dep.includes_owning_service()
+                && dep.pattern.is_matched_by(&changed_file.canonicalized)
+            {
                 // we found _some_ dependency on that service -> return early
                 return Some((changed_file, true));
             }
@@ -238,6 +240,12 @@ fn depends_on(service: &Service, service_path: &str) -> bool {
         .depsfile
         .dependencies
         .iter()
-        .chain(service.auto_dependencies.iter().map(|auto| &auto.pattern))
+        .chain(
+            service
+                .auto_dependencies
+                .iter()
+                .filter(|auto| auto.includes_owning_service())
+                .map(|auto| &auto.pattern),
+        )
         .any(|dep| dep.is_matched_by(service_path))
 }

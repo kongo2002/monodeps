@@ -129,13 +129,12 @@ where
         writeln!(w, "Dependencies (auto-discovered):")?;
         for auto in &service.auto_dependencies {
             let pattern = &auto.pattern;
-            write_dependency(
-                &mut w,
-                pattern,
-                Some(auto.language),
-                &peers_of(pattern),
-                opts,
-            )?;
+            let peers = if auto.includes_owning_service() {
+                peers_of(pattern)
+            } else {
+                Vec::new()
+            };
+            write_dependency(&mut w, pattern, Some(auto.language), &peers, opts)?;
         }
     }
 
@@ -339,6 +338,39 @@ mod tests {
             output.contains("Services (transitive):\n  - ./lib-a\n  - ./lib-b\n"),
             "{output}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_buf_dependencies() -> Result<()> {
+        let dir = tempfile::Builder::default().prefix("mdtest").tempdir()?;
+        let root = dir.path();
+        let files = [
+            ("consumer/Depsfile", ""),
+            ("api/Depsfile", ""),
+            (
+                "buf.gen.yaml",
+                "version: v2\nplugins:\n  - remote: buf.build/protocolbuffers/dart\n    out: consumer/gen\n",
+            ),
+            ("api/api.proto", ""),
+        ];
+        for (file, content) in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, content)?;
+        }
+
+        let opts = Opts {
+            target: PathInfo::new(root, "")?,
+            relative: true,
+            ..mk_opts()
+        };
+        let mut output = Vec::new();
+        write_validation(&mut output, "consumer", &opts)?;
+
+        let output = String::from_utf8(output)?;
+        assert!(output.contains("  - ./api/api.proto [buf]\n"), "{output}");
+        assert!(!output.contains("Services (transitive)"), "{output}");
         Ok(())
     }
 

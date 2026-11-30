@@ -45,6 +45,7 @@ of "accuracy"):
  | Flutter/Dart | very good  | support for fonts, assets, workspaces, local dependencies and overrides |
  | Go           | good       | regex based, requires common prefix/namespace configuration             |
  | Protobuf     | good       | regex/prefix based support for imports                                  |
+ | Buf          | good       | local inputs of `buf.gen*.yaml` templates generating into a service     |
  | Makefile     | basic      | support for includes (no variable expansion though)                     |
  | Rust         | basic      | path dependencies in `Cargo.toml` (including workspace dependencies)    |
  | Python       | basic      | `uv` path and workspace sources in `pyproject.toml`                     |
@@ -54,6 +55,12 @@ By default, *monodeps* runs the dependency discovery of every language/framework
 whose relevant files (e.g. `*.csproj`, `pubspec.yaml`, `*.go`) are present in a
 service directory. The discovered dependencies are added to the ones that are
 explicitly listed in the `Depsfile`.
+
+The only exception is *buf*: a service depends on the local protobuf inputs of
+every `buf.gen*.yaml` template whose plugin `out` directory lies within the
+service, no matter where the template is located. Relative paths in a template
+are resolved from the template's directory. Unlike other auto-discovered files,
+these do not make the service depend on the whole service owning them.
 
 
 ### Service discovery
@@ -113,7 +120,7 @@ dependencies:
 # service directory are considered.
 #
 # Currently supported: go/golang, csharp/dotnet, dart/flutter, kustomize,
-#                      js/javascript, proto, justfile, makefile,
+#                      js/javascript, proto, buf, justfile, makefile,
 #                      python/uv, rust/cargo
 languages:
   - go

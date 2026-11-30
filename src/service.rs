@@ -12,6 +12,7 @@ use crate::path::PathInfo;
 use anyhow::{Result, anyhow};
 use serde::Serialize;
 
+use self::buf::BufAnalyzer;
 use self::cargo::CargoAnalyzer;
 use self::dotnet::DotnetAnalyzer;
 use self::flutter::FlutterAnalyzer;
@@ -24,6 +25,7 @@ use self::makefile::MakefileAnalyzer;
 use self::proto::{ProtoAnalyzer, ProtoImports};
 use self::python::PythonAnalyzer;
 
+mod buf;
 mod cargo;
 mod dotnet;
 mod flutter;
@@ -86,6 +88,11 @@ trait LanguageAnalyzer {
         index: &RepoIndex,
         opts: &Opts,
     ) -> Result<Vec<DepPattern>>;
+
+    /// Whether the analyzer only applies to services containing any of its relevant files.
+    fn requires_files(&self) -> bool {
+        true
+    }
 }
 
 /// Predicate to determine whether the given file name may be relevant for the `LanguageAnalyzer`
@@ -105,6 +112,7 @@ fn file_relevant(language: Language, file_name: &str) -> bool {
         Language::Makefile => makefile::file_relevant(file_name),
         Language::Python => python::file_relevant(file_name),
         Language::Rust => cargo::file_relevant(file_name),
+        Language::Buf => buf::file_relevant(file_name),
     }
 }
 
@@ -183,8 +191,10 @@ impl Analyzer {
             .flat_map(|(language, analyzer)| {
                 // some analyzers add dependencies regardless of their input files (e.g.
                 // `global.json` in dotnet), so they must only run on services they apply to
-                let Some(relevant_files) = file_candidates.remove(language) else {
-                    return Vec::new();
+                let relevant_files = match file_candidates.remove(language) {
+                    Some(files) => files,
+                    None if !analyzer.requires_files() => Vec::new(),
+                    None => return Vec::new(),
                 };
                 let result = analyzer.dependencies(&relevant_files, dir, index, opts);
 
@@ -277,6 +287,7 @@ fn language_analyzer(
             }
         },
         Language::Rust => Some(Box::new(CargoAnalyzer {})),
+        Language::Buf => Some(Box::new(BufAnalyzer::new())),
     }
 }
 
@@ -294,6 +305,14 @@ pub struct Service {
 pub struct AutoDependency {
     pub language: Language,
     pub pattern: DepPattern,
+}
+
+impl AutoDependency {
+    // generated code only depends on the buf inputs themselves, not on the rest of the service
+    // owning them (e.g. its implementation)
+    pub fn includes_owning_service(&self) -> bool {
+        self.language != Language::Buf
+    }
 }
 
 impl Display for AutoDependency {
@@ -777,6 +796,52 @@ mod tests {
         let deps = dependency::resolve(services, vec!["protos/model.proto".to_string()], &opts)?;
 
         assert_eq!(1, deps.len());
+
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_dependencies_buf_templates() -> Result<()> {
+        let dir = tempfile::Builder::default().prefix("mdtest").tempdir()?;
+        let root = dir.path();
+        let files = [
+            ("consumer/Depsfile", ""),
+            ("api/Depsfile", ""),
+            ("api/Program.cs", ""),
+            (
+                "buf.gen.yaml",
+                "version: v2\nplugins:\n  - remote: buf.build/protocolbuffers/dart\n    out: consumer/gen\ninputs:\n  - directory: .\n    exclude_paths:\n      - api/common\n      - api/internal\n",
+            ),
+            ("buf.yaml", "version: v2\n"),
+            ("api/api.proto", r#"import "api/common/model.proto";"#),
+            ("api/common/model.proto", ""),
+            ("api/internal/internal.proto", ""),
+        ];
+        for (file, content) in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, content)?;
+        }
+
+        let opts = mk_opts(root.to_str().unwrap())?;
+        let resolve = |file: &str| -> Result<Vec<String>> {
+            let services = Service::discover(&opts)?;
+            let mut names: Vec<_> = dependency::resolve(services, vec![file.to_string()], &opts)?
+                .into_iter()
+                .map(|svc| {
+                    let path = Path::new(&svc.path.display_path);
+                    path.file_name().unwrap().to_string_lossy().into_owned()
+                })
+                .collect();
+            names.sort();
+            Ok(names)
+        };
+
+        assert_eq!(vec!["consumer"], resolve("buf.yaml")?);
+        assert_eq!(vec!["api", "consumer"], resolve("api/api.proto")?);
+        assert_eq!(vec!["api", "consumer"], resolve("api/common/model.proto")?);
+        assert_eq!(vec!["api"], resolve("api/internal/internal.proto")?);
+        assert_eq!(vec!["api"], resolve("api/Program.cs")?);
 
         Ok(())
     }
