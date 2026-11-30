@@ -171,12 +171,7 @@ where
     W: Write,
 {
     let loc = dep.to_string();
-    let loc = if opts.relative {
-        path::relative_to(&loc, &opts.target.canonicalized)
-    } else {
-        loc
-    };
-    write!(w, "  - {loc}")?;
+    write!(w, "  - {}", path_loc(&loc, opts))?;
 
     if let Some(language) = language {
         write!(w, " [{language}]")?;
@@ -236,6 +231,14 @@ fn service_loc<'a>(service: &'a Service, opts: &Opts) -> Cow<'a, str> {
     }
 }
 
+fn path_loc<'a>(path: &'a str, opts: &Opts) -> Cow<'a, str> {
+    if opts.relative {
+        Cow::from(path::relative_to(path, &opts.target.canonicalized))
+    } else {
+        Cow::from(path)
+    }
+}
+
 /// Print the plaintext output of the given list of services.
 ///
 /// If specified via the `--verbose` flag, the output will include the `BuildTrigger` (source) of
@@ -253,7 +256,7 @@ where
                 service_loc(&svc, opts),
                 svc.trigger
                     .as_ref()
-                    .map(|t| t.to_string())
+                    .map(|t| t.map_path(|p| path_loc(p, opts).into_owned()).to_string())
                     .unwrap_or_default()
             ));
         }

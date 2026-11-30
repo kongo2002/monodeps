@@ -55,6 +55,19 @@ pub enum BuildTrigger {
     GlobalDependency,
 }
 
+impl BuildTrigger {
+    pub fn map_path<F>(&self, f: F) -> Self
+    where
+        F: FnOnce(&str) -> String,
+    {
+        match self {
+            BuildTrigger::Dependency(dep, auto) => BuildTrigger::Dependency(f(dep), *auto),
+            BuildTrigger::PeerDependency(dep, auto) => BuildTrigger::PeerDependency(f(dep), *auto),
+            other => other.clone(),
+        }
+    }
+}
+
 impl Display for BuildTrigger {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

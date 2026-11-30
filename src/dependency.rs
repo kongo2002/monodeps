@@ -98,7 +98,7 @@ fn check_direct_dependencies(
         {
             changed.push(service.path.clone());
             service.trigger(BuildTrigger::Dependency(
-                file_dependency.display_path.clone(),
+                file_dependency.canonicalized.clone(),
                 auto_dependency,
             ));
         }
@@ -123,7 +123,7 @@ fn check_peer_dependencies(
         {
             changed.push(service.path.clone());
             service.trigger(BuildTrigger::PeerDependency(
-                file_dependency.display_path.clone(),
+                file_dependency.canonicalized.clone(),
                 auto_dependency,
             ));
         }
