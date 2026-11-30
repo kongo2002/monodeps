@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use anyhow::Result;
@@ -10,24 +11,49 @@ use crate::path::PathInfo;
 use super::index::RepoIndex;
 use super::{LanguageAnalyzer, ReferenceLineFinder};
 
-pub(super) struct ProtoAnalyzer {
+pub(super) struct ProtoImports {
     root: PathInfo,
     all_proto_files: OnceLock<Vec<PathInfo>>,
 }
 
-impl ProtoAnalyzer {
+impl ProtoImports {
     pub(super) fn new(root: PathInfo) -> Self {
-        let all_proto_files = OnceLock::new();
-
         Self {
-            all_proto_files,
             root,
+            all_proto_files: OnceLock::new(),
         }
     }
 
     fn proto_files(&self, index: &RepoIndex) -> &Vec<PathInfo> {
         self.all_proto_files
             .get_or_init(|| try_find_all_proto_files(index, &self.root.canonicalized))
+    }
+
+    pub(super) fn resolve<P>(&self, files: &[P], index: &RepoIndex) -> Result<Vec<DepPattern>>
+    where
+        P: AsRef<Path>,
+    {
+        let all_protos = self.proto_files(index);
+        let mut finder = ReferenceLineFinder::new();
+        let mut dependencies = Vec::new();
+
+        for file in files {
+            dependencies.extend(
+                finder.extract_from(file, &|line, _parent| extract_from_line(&line, all_protos))?,
+            );
+        }
+
+        Ok(dependencies)
+    }
+}
+
+pub(super) struct ProtoAnalyzer {
+    imports: Rc<ProtoImports>,
+}
+
+impl ProtoAnalyzer {
+    pub(super) fn new(imports: Rc<ProtoImports>) -> Self {
+        Self { imports }
     }
 }
 
@@ -43,25 +69,8 @@ impl LanguageAnalyzer for ProtoAnalyzer {
         index: &RepoIndex,
         _opts: &Opts,
     ) -> Result<Vec<DepPattern>> {
-        let all_protos = self.proto_files(index);
-        let mut dependencies = Vec::new();
-
-        for file in files {
-            let imports = extract_proto_imports(*file, all_protos)?;
-            dependencies.extend(imports);
-        }
-
-        Ok(dependencies)
+        self.imports.resolve(files, index)
     }
-}
-
-fn extract_proto_imports<P>(path: P, proto_candidates: &[PathInfo]) -> Result<Vec<DepPattern>>
-where
-    P: AsRef<Path>,
-{
-    ReferenceLineFinder::new().extract_from(path, &|line, _parent| {
-        extract_from_line(&line, proto_candidates)
-    })
 }
 
 fn extract_from_line(line: &str, proto_candidates: &[PathInfo]) -> Option<DepPattern> {

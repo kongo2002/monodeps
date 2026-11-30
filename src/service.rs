@@ -4,6 +4,7 @@ use std::fmt::Display;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Lines};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::cli::Opts;
 use crate::config::{DepPattern, Depsfile, DepsfileType, Language};
@@ -20,7 +21,7 @@ use self::javascript::JavaScriptAnalyzer;
 use self::justfile::JustfileAnalyzer;
 use self::kustomize::KustomizeAnalyzer;
 use self::makefile::MakefileAnalyzer;
-use self::proto::ProtoAnalyzer;
+use self::proto::{ProtoAnalyzer, ProtoImports};
 use self::python::PythonAnalyzer;
 
 mod cargo;
@@ -109,22 +110,29 @@ fn file_relevant(language: Language, file_name: &str) -> bool {
 
 struct Analyzer {
     analyzers: HashMap<Language, Box<dyn LanguageAnalyzer>>,
+    proto_imports: Rc<ProtoImports>,
 }
 
 impl Analyzer {
     /// Create a new `Analyzer` instance. It can be used across multiple different services,
     /// meaning you usually have to instantiate only one instance for process.
     fn new(opts: &Opts) -> Analyzer {
+        let proto_imports = Rc::new(ProtoImports::new(opts.target.clone()));
+
         // collect all language analyzers that are properly configured and enabled
         let analyzers = Language::VALUES
             .into_iter()
             .filter(|language| opts.config.auto_discovery_enabled(language))
             .flat_map(|language| {
-                language_analyzer(language, opts).map(|analyzer| (language, analyzer))
+                language_analyzer(language, opts, &proto_imports)
+                    .map(|analyzer| (language, analyzer))
             })
             .collect();
 
-        Self { analyzers }
+        Self {
+            analyzers,
+            proto_imports,
+        }
     }
 
     /// Index all files below `root` that are either a service root or relevant to any of the
@@ -170,7 +178,7 @@ impl Analyzer {
             }
         }
 
-        analyzers
+        let dependencies: Vec<_> = analyzers
             .into_iter()
             .flat_map(|(language, analyzer)| {
                 // some analyzers add dependencies regardless of their input files (e.g.
@@ -196,12 +204,56 @@ impl Analyzer {
                     }
                 }
             })
-            .collect()
+            .collect();
+
+        self.with_proto_imports(dependencies, index, dir)
+    }
+
+    fn with_proto_imports(
+        &self,
+        mut dependencies: Vec<AutoDependency>,
+        index: &RepoIndex,
+        dir: &str,
+    ) -> Vec<AutoDependency> {
+        let mut proto_files: HashMap<Language, Vec<String>> = HashMap::new();
+        for dependency in &dependencies {
+            // the protobuf analyzer resolves imports already
+            if dependency.language == Language::Protobuf {
+                continue;
+            }
+            if let Some(path) = dependency.pattern.plain_path()
+                && path.ends_with(".proto")
+            {
+                proto_files
+                    .entry(dependency.language)
+                    .or_default()
+                    .push(path.to_owned());
+            }
+        }
+
+        for (language, files) in proto_files {
+            match self.proto_imports.resolve(&files, index) {
+                Ok(imports) => dependencies.extend(
+                    imports
+                        .into_iter()
+                        .map(|pattern| AutoDependency { language, pattern }),
+                ),
+                Err(err) => {
+                    log::warn!("{language}: failed to resolve protobuf imports: {err} [{dir}]")
+                }
+            }
+        }
+
+        dependencies
     }
 }
 
 /// Initialize a new `LanguageAnalyzer` for the given `language`.
-fn language_analyzer(language: Language, opts: &Opts) -> Option<Box<dyn LanguageAnalyzer>> {
+fn language_analyzer(
+    language: Language,
+    opts: &Opts,
+    proto_imports: &Rc<ProtoImports>,
+) -> Option<Box<dyn LanguageAnalyzer>> {
     match language {
         Language::Golang => Some(Box::new(GoAnalyzer {})),
         Language::Dotnet => match DotnetAnalyzer::new() {
@@ -214,7 +266,7 @@ fn language_analyzer(language: Language, opts: &Opts) -> Option<Box<dyn Language
         Language::Flutter => Some(Box::new(FlutterAnalyzer::new(&opts.target))),
         Language::Kustomize => Some(Box::new(KustomizeAnalyzer {})),
         Language::JavaScript => Some(Box::new(JavaScriptAnalyzer::new(opts.target.clone()))),
-        Language::Protobuf => Some(Box::new(ProtoAnalyzer::new(opts.target.clone()))),
+        Language::Protobuf => Some(Box::new(ProtoAnalyzer::new(proto_imports.clone()))),
         Language::Justfile => Some(Box::new(JustfileAnalyzer {})),
         Language::Python => Some(Box::new(PythonAnalyzer::new(opts.target.clone()))),
         Language::Makefile => match MakefileAnalyzer::new() {
@@ -697,6 +749,34 @@ mod tests {
         assert_eq!(3, service_g.auto_dependencies.len());
 
         contains_auto_deps(&service_g, &["api.proto", "common.proto", "model.proto"]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_dependencies_proto_imports_of_other_languages() -> Result<()> {
+        let dir = tempfile::Builder::default().prefix("mdtest").tempdir()?;
+        let root = dir.path();
+        let files = [
+            ("consumer/Depsfile", ""),
+            (
+                "consumer/Consumer.csproj",
+                r#"<Project><ItemGroup><Protobuf Include="../protos/api.proto" /></ItemGroup></Project>"#,
+            ),
+            ("protos/api.proto", r#"import "protos/model.proto";"#),
+            ("protos/model.proto", ""),
+        ];
+        for (file, content) in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, content)?;
+        }
+
+        let opts = mk_opts(root.to_str().unwrap())?;
+        let services = Service::discover(&opts)?;
+        let deps = dependency::resolve(services, vec!["protos/model.proto".to_string()], &opts)?;
+
+        assert_eq!(1, deps.len());
 
         Ok(())
     }
