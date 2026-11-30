@@ -37,15 +37,13 @@ pub fn resolve(
 
     // 2. collect all services that are directly associated to the changed files
     let mut updated = Vec::new();
+    let mut unowned_files = Vec::new();
 
     for changed_file in &canon_changed_files {
         if let Some(svc) = check_file_dependency(&mut service_map, changed_file, opts)? {
             updated.push(svc);
         } else {
-            log::warn!(
-                "{}: cannot find associated service - ignoring",
-                changed_file.display_path
-            );
+            unowned_files.push(changed_file);
         }
     }
 
@@ -54,6 +52,19 @@ pub fn resolve(
         &mut service_map,
         &canon_changed_files,
     )?);
+
+    for unowned_file in unowned_files {
+        let is_dependency = service_map
+            .values()
+            .any(|svc| service_has_dependency(svc, std::slice::from_ref(unowned_file)).is_some());
+
+        if !is_dependency {
+            log::warn!(
+                "{}: neither part of nor dependency of any service - ignoring",
+                unowned_file.display_path
+            );
+        }
+    }
 
     // 4. now gather all services that depend on the services that we already found.
     // we repeat this until we find no additional peer dependencies
@@ -73,7 +84,7 @@ pub fn resolve(
 
 fn check_direct_dependencies(
     services: &mut HashMap<String, Service>,
-    changed_files: &Vec<PathInfo>,
+    changed_files: &[PathInfo],
 ) -> Result<Vec<PathInfo>> {
     let mut changed = Vec::new();
 
@@ -148,7 +159,7 @@ fn service_has_peer_dependency<'a>(
 
 fn service_has_dependency<'a>(
     service: &Service,
-    changed_files: &'a Vec<PathInfo>,
+    changed_files: &'a [PathInfo],
 ) -> Option<(&'a PathInfo, bool)> {
     for changed_file in changed_files {
         for dep in &service.depsfile.dependencies {
