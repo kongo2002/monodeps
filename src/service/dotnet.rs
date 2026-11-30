@@ -47,6 +47,7 @@ pub(super) struct DotnetAnalyzer {
     proj_refs: XPath,
     imports: XPath,
     rule_sets: XPath,
+    proto_includes: XPath,
 }
 
 impl DotnetAnalyzer {
@@ -55,7 +56,20 @@ impl DotnetAnalyzer {
             proj_refs: build_xpath("//ProjectReference[@Include]/@Include")?,
             imports: build_xpath("//Import[@Project]/@Project")?,
             rule_sets: build_xpath("//CodeAnalysisRuleSet")?,
+            proto_includes: build_xpath("//Protobuf[@Include]/@Include")?,
         })
+    }
+
+    fn extract_proto_includes(&self, doc: &Document, file_dir: &Path) -> Result<Vec<String>> {
+        Ok(select_paths(&self.proto_includes, doc, file_dir)?
+            .iter()
+            .flat_map(|include| include.split(';'))
+            .map(str::trim)
+            // glob patterns cannot be anchored to the project directory, they would match
+            // proto files of every other project as well
+            .filter(|include| !include.is_empty() && !include.contains(['*', '?']))
+            .map(str::to_owned)
+            .collect())
     }
 
     fn extract_project_references(
@@ -143,11 +157,11 @@ impl LanguageAnalyzer for DotnetAnalyzer {
 
             let file_content = std::fs::read_to_string(*file)?;
             let parsed_xml = parse_xml(&file_content)?;
-            let imports = self.extract_project_references(
-                &parsed_xml.as_document(),
-                &project_dir,
-                package_namespaces,
-            )?;
+            let doc = parsed_xml.as_document();
+            let imports = self
+                .extract_project_references(&doc, &project_dir, package_namespaces)?
+                .into_iter()
+                .chain(self.extract_proto_includes(&doc, &project_dir)?);
 
             for import in imports {
                 collected_imports.push(DepPattern::plain(&import, &project_dir)?);
@@ -283,6 +297,23 @@ mod tests {
 
         assert_eq!(extracted.len(), 1, "number of project references");
         assert_eq!(extracted, vec![String::from("../Common.Logging"),]);
+    }
+
+    #[test]
+    fn extract_proto_includes() {
+        let analyzer = DotnetAnalyzer::new().unwrap();
+        let parsed = parse_xml(CSPROJ01).unwrap();
+        let extracted = analyzer
+            .extract_proto_includes(&parsed.as_document(), Path::new("/repo"))
+            .unwrap();
+
+        assert_eq!(
+            extracted,
+            vec![
+                String::from("../Other.Service/Protos/service.proto"),
+                String::from("Protos/local.proto"),
+            ]
+        );
     }
 
     #[test]

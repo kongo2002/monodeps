@@ -11,6 +11,9 @@
 
     <ProjectReference Include="../Common.Logging/Common.Logging.csproj" />
     <ProjectReference Include="../Common.Tracing/Common.Tracing.csproj" />
+
+    <Protobuf Include="../Other.Service/Protos/service.proto;Protos\local.proto" GrpcServices="Client" />
+    <Protobuf Include="Protos/*.proto" GrpcServices="Server" />
   </ItemGroup>
 
 </Project>
