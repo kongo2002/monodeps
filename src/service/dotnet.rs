@@ -2,6 +2,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
+use sxd_document::Package;
+use sxd_document::dom::Document;
 use sxd_xpath::{Context, Factory, XPath};
 
 use crate::cli::Opts;
@@ -34,6 +36,8 @@ impl DirectoryFile {
     }
 }
 
+const THIS_FILE_DIR: &str = "$(MSBuildThisFileDirectory)";
+
 struct Import {
     service_dir: String,
     name: String,
@@ -41,46 +45,74 @@ struct Import {
 
 pub(super) struct DotnetAnalyzer {
     proj_refs: XPath,
+    imports: XPath,
+    rule_sets: XPath,
 }
 
 impl DotnetAnalyzer {
     pub fn new() -> Result<Self> {
-        let factory = Factory::new();
-        let proj_refs = factory
-            .build("//ProjectReference[@Include]/@Include")?
-            .ok_or(anyhow!("failed to construct XML selector"))?;
-
-        Ok(Self { proj_refs })
+        Ok(Self {
+            proj_refs: build_xpath("//ProjectReference[@Include]/@Include")?,
+            imports: build_xpath("//Import[@Project]/@Project")?,
+            rule_sets: build_xpath("//CodeAnalysisRuleSet")?,
+        })
     }
 
     fn extract_project_references(
         &self,
-        content: &str,
+        doc: &Document,
+        file_dir: &Path,
         package_namespaces: &[String],
     ) -> Result<Vec<String>> {
-        let parsed_xml = sxd_document::parser::parse(content)?;
-        let xml_doc = parsed_xml.as_document();
+        Ok(select_paths(&self.proj_refs, doc, file_dir)?
+            .into_iter()
+            .flat_map(|include| extract_project_dir(&include))
+            .filter(|import| {
+                package_namespaces.is_empty()
+                    || package_namespaces
+                        .iter()
+                        .any(|package| import.name.starts_with(package))
+            })
+            .map(|import| import.service_dir)
+            .collect())
+    }
 
-        let context = Context::new();
-        let proj_ref = self.proj_refs.evaluate(&context, xml_doc.root())?;
+    fn directory_file_references(
+        &self,
+        dir_file: &Path,
+        project_dirs: &[PathBuf],
+        package_namespaces: &[String],
+    ) -> Result<Vec<DepPattern>> {
+        let content = std::fs::read_to_string(dir_file)?;
+        let parsed_xml = parse_xml(&content)?;
+        let doc = parsed_xml.as_document();
+        let file_dir = parent_dir(dir_file)
+            .ok_or_else(|| anyhow!("invalid directory file '{}'", dir_file.display()))?;
 
-        Ok(match proj_ref {
-            sxd_xpath::Value::Nodeset(nodeset) => nodeset
-                .into_iter()
-                .flat_map(|node| {
-                    node.attribute()
-                        .and_then(|attr| extract_project_dir(attr.value()))
-                })
-                .filter(|import| {
-                    package_namespaces.is_empty()
-                        || package_namespaces
-                            .iter()
-                            .any(|package| import.name.starts_with(package))
-                })
-                .map(|import| import.service_dir)
-                .collect(),
-            _ => vec![],
-        })
+        let mut dependencies = Vec::new();
+
+        // imports are relative to the importing file
+        for import in select_paths(&self.imports, &doc, &file_dir)? {
+            dependencies.push(DepPattern::plain(import, &file_dir)?);
+        }
+
+        // everything else is evaluated relative to the importing project
+        let project_relative = self
+            .extract_project_references(&doc, &file_dir, package_namespaces)?
+            .into_iter()
+            .chain(select_paths(&self.rule_sets, &doc, &file_dir)?);
+
+        for path in project_relative {
+            if Path::new(&path).is_absolute() {
+                dependencies.push(DepPattern::plain(&path, &file_dir)?);
+            } else {
+                for project_dir in project_dirs {
+                    dependencies.push(DepPattern::plain(&path, project_dir)?);
+                }
+            }
+        }
+
+        Ok(dependencies)
     }
 }
 
@@ -96,31 +128,45 @@ impl LanguageAnalyzer for DotnetAnalyzer {
         _index: &RepoIndex,
         opts: &Opts,
     ) -> Result<Vec<DepPattern>> {
+        let package_namespaces = &opts.config.auto_discovery.dotnet.package_namespaces;
         let mut collected_imports = Vec::new();
+        let mut project_dirs = Vec::new();
 
         for file in files {
             if log::log_enabled!(log::Level::Debug) {
                 log::debug!("dotnet: analyzing C# project file '{}'", file.display());
             }
 
-            let file_content = std::fs::read_to_string(*file)?;
+            let Some(project_dir) = parent_dir(file) else {
+                continue;
+            };
 
-            // the XML parser does not support UTF8 BOM
-            let bom_stripped = file_content.trim_start_matches("\u{feff}");
+            let file_content = std::fs::read_to_string(*file)?;
+            let parsed_xml = parse_xml(&file_content)?;
             let imports = self.extract_project_references(
-                bom_stripped,
-                &opts.config.auto_discovery.dotnet.package_namespaces,
+                &parsed_xml.as_document(),
+                &project_dir,
+                package_namespaces,
             )?;
 
-            collected_imports.extend(imports.into_iter().flat_map(|import| {
-                parent_dir(file)
-                    .and_then(|project_dir| DepPattern::plain(&import, &project_dir).ok())
-            }));
+            for import in imports {
+                collected_imports.push(DepPattern::plain(&import, &project_dir)?);
+            }
+
+            project_dirs.push(project_dir);
         }
 
         // look for directory files like `Directory.Build.props`
         for dir_file_name in DIRECTORY_FILES {
             if let Some(dir_file) = nearest_ancestor(dir_file_name.filename(), dir, &opts.target) {
+                match self.directory_file_references(&dir_file, &project_dirs, package_namespaces) {
+                    Ok(references) => collected_imports.extend(references),
+                    Err(err) => log::warn!(
+                        "dotnet: failed to analyze '{}': {}",
+                        dir_file.display(),
+                        err
+                    ),
+                }
                 collected_imports.push(DepPattern::plain(dir_file, dir)?);
             }
         }
@@ -134,18 +180,56 @@ impl LanguageAnalyzer for DotnetAnalyzer {
     }
 }
 
-/// Convert the project file reference to the service directory
-/// e.g. '../Common.Logging/Common.Logging.csproj' -> '../Common.Logging'
-fn extract_project_dir(include: &str) -> Option<Import> {
+fn build_xpath(selector: &str) -> Result<XPath> {
+    Factory::new()
+        .build(selector)?
+        .ok_or_else(|| anyhow!("failed to construct XML selector '{selector}'"))
+}
+
+fn parse_xml(content: &str) -> Result<Package> {
+    // the XML parser does not support UTF8 BOM
+    let bom_stripped = content.trim_start_matches('\u{feff}');
+    Ok(sxd_document::parser::parse(bom_stripped)?)
+}
+
+fn select_paths(xpath: &XPath, doc: &Document, file_dir: &Path) -> Result<Vec<String>> {
+    let context = Context::new();
+    let nodes = match xpath.evaluate(&context, doc.root())? {
+        sxd_xpath::Value::Nodeset(nodeset) => nodeset.document_order(),
+        _ => vec![],
+    };
+
+    let this_file_dir = format!("{}{}", file_dir.display(), std::path::MAIN_SEPARATOR);
+
+    Ok(nodes
+        .into_iter()
+        .map(|node| {
+            normalize_separators(
+                &node
+                    .string_value()
+                    .trim()
+                    .replace(THIS_FILE_DIR, &this_file_dir),
+            )
+        })
+        // any other MSBuild property cannot be resolved
+        .filter(|path| !path.is_empty() && !path.contains("$("))
+        .collect())
+}
+
+fn normalize_separators(path: &str) -> String {
     let alt_separator = if std::path::MAIN_SEPARATOR_STR == "\\" {
         "/"
     } else {
         "\\"
     };
 
-    let sanitized = include.replace(alt_separator, std::path::MAIN_SEPARATOR_STR);
+    path.replace(alt_separator, std::path::MAIN_SEPARATOR_STR)
+}
 
-    let path = PathBuf::from(sanitized);
+/// Convert the project file reference to the service directory
+/// e.g. '../Common.Logging/Common.Logging.csproj' -> '../Common.Logging'
+fn extract_project_dir(include: &str) -> Option<Import> {
+    let path = PathBuf::from(include);
     let service_dir = path
         .ancestors()
         .nth(1)
@@ -160,20 +244,28 @@ fn extract_project_dir(include: &str) -> Option<Import> {
 
 #[cfg(test)]
 mod tests {
-    use super::DotnetAnalyzer;
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+
+    use super::{DotnetAnalyzer, parse_xml};
 
     const CSPROJ01: &str = include_str!("../../tests/resources/dotnet_proj01.csproj");
 
-    #[test]
-    fn extract_references() {
-        let namespaces = vec![];
+    fn project_references(namespaces: &[String]) -> Vec<String> {
         let analyzer = DotnetAnalyzer::new().unwrap();
+        let parsed = parse_xml(CSPROJ01).unwrap();
         let mut extracted = analyzer
-            .extract_project_references(CSPROJ01, &namespaces)
+            .extract_project_references(&parsed.as_document(), Path::new("/repo"), namespaces)
             .unwrap();
 
         // for stable comparison
         extracted.sort();
+        extracted
+    }
+
+    #[test]
+    fn extract_references() {
+        let extracted = project_references(&[]);
 
         assert_eq!(extracted.len(), 2, "number of project references");
         assert_eq!(
@@ -187,16 +279,55 @@ mod tests {
 
     #[test]
     fn filter_references_by_namespaces() {
-        let namespaces = vec![String::from("Common.Logging")];
-        let analyzer = DotnetAnalyzer::new().unwrap();
-        let mut extracted = analyzer
-            .extract_project_references(CSPROJ01, &namespaces)
-            .unwrap();
-
-        // for stable comparison
-        extracted.sort();
+        let extracted = project_references(&[String::from("Common.Logging")]);
 
         assert_eq!(extracted.len(), 1, "number of project references");
         assert_eq!(extracted, vec![String::from("../Common.Logging"),]);
+    }
+
+    #[test]
+    fn directory_file_references() {
+        let dir = tempfile::Builder::default()
+            .prefix("mdtest")
+            .tempdir()
+            .unwrap();
+        let root = dir.path();
+        let props = root.join("Directory.Build.props");
+        std::fs::write(
+            &props,
+            r#"<Project>
+  <Import Project="common.props" />
+  <Import Project="$(MSBuildToolsPath)\unresolvable.props" />
+  <PropertyGroup>
+    <CodeAnalysisRuleSet>$(MSBuildThisFileDirectory)\StyleCop.ruleset</CodeAnalysisRuleSet>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)\shared\Analyzers\Analyzers.csproj" />
+    <ProjectReference Include="../Sibling/Sibling.csproj" />
+  </ItemGroup>
+</Project>"#,
+        )
+        .unwrap();
+
+        let project_dir = root.join("services").join("Service");
+        let analyzer = DotnetAnalyzer::new().unwrap();
+        let deps = analyzer
+            .directory_file_references(&props, std::slice::from_ref(&project_dir), &[])
+            .unwrap();
+
+        let actual: HashSet<_> = deps
+            .iter()
+            .map(|dep| PathBuf::from(dep.plain_path().unwrap()))
+            .collect();
+        let expected: HashSet<_> = [
+            root.join("common.props"),
+            root.join("StyleCop.ruleset"),
+            root.join("shared").join("Analyzers"),
+            root.join("services").join("Sibling"),
+        ]
+        .into_iter()
+        .collect();
+
+        assert_eq!(actual, expected);
     }
 }
