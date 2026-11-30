@@ -14,7 +14,7 @@ use crate::path::PathInfo;
 use crate::service::parent_dir;
 
 use super::index::RepoIndex;
-use super::{LanguageAnalyzer, nearest_ancestor};
+use super::{LanguageAnalyzer, nearest_ancestor, parents_until_root};
 
 const DIRECTORY_FILES: [DirectoryFile; 3] = [
     DirectoryFile::BuildProps,
@@ -38,6 +38,8 @@ impl DirectoryFile {
         }
     }
 }
+
+const NUGET_CONFIG_FILES: [&str; 3] = ["nuget.config", "NuGet.config", "NuGet.Config"];
 
 const THIS_FILE_DIR: &str = "$(MSBuildThisFileDirectory)";
 const PROJECT_DIR: &str = "$(MSBuildProjectDirectory)";
@@ -379,8 +381,61 @@ impl LanguageAnalyzer for DotnetAnalyzer {
             collected_imports.push(DepPattern::plain(global_json, dir)?);
         }
 
+        for config in editorconfig_files(dir, &opts.target)
+            .into_iter()
+            .chain(nuget_config_files(dir, &opts.target))
+        {
+            collected_imports.push(DepPattern::plain(config, dir)?);
+        }
+
         Ok(collected_imports)
     }
+}
+
+/// All `.editorconfig` files applying to `dir`, stopping at the first one declaring `root = true`.
+fn editorconfig_files(dir: &str, root: &PathInfo) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+
+    for parent in parents_until_root(dir, root) {
+        let file = parent.join(".editorconfig");
+        if file.is_file() {
+            let is_root = editorconfig_is_root(&file);
+            files.push(file);
+            if is_root {
+                break;
+            }
+        }
+    }
+
+    files
+}
+
+fn editorconfig_is_root(file: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|content| {
+        content
+            .lines()
+            .map(str::trim)
+            .take_while(|line| !line.starts_with('['))
+            .any(|line| {
+                line.split_once('=').is_some_and(|(key, value)| {
+                    key.trim().eq_ignore_ascii_case("root")
+                        && value.trim().eq_ignore_ascii_case("true")
+                })
+            })
+    })
+}
+
+/// NuGet merges the config files of all parent directories.
+fn nuget_config_files(dir: &str, root: &PathInfo) -> Vec<PathBuf> {
+    parents_until_root(dir, root)
+        .into_iter()
+        .filter_map(|parent| {
+            NUGET_CONFIG_FILES
+                .iter()
+                .map(|name| parent.join(name))
+                .find(|file| file.is_file())
+        })
+        .collect()
 }
 
 fn build_xpath(selector: &str) -> Result<XPath> {
@@ -426,7 +481,7 @@ mod tests {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
 
-    use super::{DotnetAnalyzer, MsBuildDirs, parse_xml};
+    use super::{DotnetAnalyzer, MsBuildDirs, editorconfig_files, parse_xml};
     use crate::path::PathInfo;
 
     const CSPROJ01: &str = include_str!("../../tests/resources/dotnet_proj01.csproj");
@@ -602,5 +657,31 @@ mod tests {
             .collect();
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn editorconfig_files_stop_at_root() {
+        let dir = tempfile::Builder::default()
+            .prefix("mdtest")
+            .tempdir()
+            .unwrap();
+        let repo = std::fs::canonicalize(dir.path()).unwrap();
+        let nested = repo.join("nested");
+        let service = nested.join("service");
+        std::fs::create_dir_all(&service).unwrap();
+
+        std::fs::write(repo.join(".editorconfig"), "[*]\nindent_size = 4\n").unwrap();
+        std::fs::write(nested.join(".editorconfig"), "# top\nroot = true\n[*]\n").unwrap();
+        std::fs::write(service.join(".editorconfig"), "[*.cs]\nroot = true\n").unwrap();
+
+        let files = editorconfig_files(
+            service.to_str().unwrap(),
+            &PathInfo::new("", &repo).unwrap(),
+        );
+
+        assert_eq!(
+            files,
+            vec![service.join(".editorconfig"), nested.join(".editorconfig")]
+        );
     }
 }
