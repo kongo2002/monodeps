@@ -325,6 +325,7 @@ dependencies = [
  "anyhow",
  "env_logger",
  "getopts",
+ "globset",
  "ignore",
  "log",
  "path-clean",

@@ -112,6 +112,9 @@ dependencies:
   # absolute paths are considered from the repository root (or the `--target`
   # directory monodeps is being run in):
   - /Dockerfile
+  # paths containing `*` or `?` are glob patterns, resolved the same way as
+  # paths above (`**` matches any number of directories):
+  - /services/**/*.proto
   # alternatively you can also specify a regex:
   - regex: '\.proto$'
 

@@ -170,9 +170,11 @@ fn write_dependency<W>(
 where
     W: Write,
 {
-    let loc = match dep.plain_path() {
-        Some(plain) if opts.relative => path::relative_to(plain, &opts.target.canonicalized),
-        _ => dep.to_string(),
+    let loc = dep.to_string();
+    let loc = if opts.relative {
+        path::relative_to(&loc, &opts.target.canonicalized)
+    } else {
+        loc
     };
     write!(w, "  - {loc}")?;
 
@@ -338,6 +340,29 @@ mod tests {
             output.contains("Services (transitive):\n  - ./lib-a\n  - ./lib-b\n"),
             "{output}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_glob_dependencies() -> Result<()> {
+        let dir = tempfile::Builder::default().prefix("mdtest").tempdir()?;
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("service"))?;
+        std::fs::write(
+            root.join("service/Depsfile"),
+            "dependencies:\n  - ../protos/**/*.proto\n",
+        )?;
+
+        let opts = Opts {
+            target: PathInfo::new(root, "")?,
+            relative: true,
+            ..mk_opts()
+        };
+        let mut output = Vec::new();
+        write_validation(&mut output, "service", &opts)?;
+
+        let output = String::from_utf8(output)?;
+        assert!(output.contains("  - ./protos/**/*.proto\n"), "{output}");
         Ok(())
     }
 

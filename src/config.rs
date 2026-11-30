@@ -1,7 +1,9 @@
 use std::fmt::Display;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Result, anyhow};
+use globset::{GlobBuilder, GlobMatcher};
+use path_clean::PathClean;
 use regex::Regex;
 use yaml_rust2::Yaml;
 
@@ -96,7 +98,22 @@ impl Config {
 #[derive(Debug, Clone)]
 pub struct DepPattern {
     raw: PathInfo,
-    pattern: Option<Regex>,
+    pattern: Option<Pattern>,
+}
+
+#[derive(Debug, Clone)]
+enum Pattern {
+    Glob(GlobMatcher),
+    Regex(Regex),
+}
+
+impl Pattern {
+    fn is_match(&self, path: &str) -> bool {
+        match self {
+            Pattern::Glob(glob) => glob.is_match(path),
+            Pattern::Regex(regex) => regex.is_match(path),
+        }
+    }
 }
 
 impl DepPattern {
@@ -113,8 +130,8 @@ impl DepPattern {
         if let Some(str_path) = dependency.as_ref().to_str()
             && str_path.contains(['*', '?'])
         {
-            let pattern = Some(to_glob_regex(str_path)?);
             let raw = PathInfo::new("", root_dir)?;
+            let pattern = Some(Pattern::Glob(glob_matcher(str_path, &raw.canonicalized)?));
 
             Ok(Self { raw, pattern })
         } else {
@@ -145,13 +162,15 @@ impl DepPattern {
         P: AsRef<Path>,
     {
         let raw = PathInfo::new("", root_dir)?;
-        let pattern = Some(Regex::new(regex)?);
+        let pattern = Some(Pattern::Regex(Regex::new(regex)?));
 
         Ok(Self { raw, pattern })
     }
 
     pub fn is_match(&self, path: &str) -> bool {
         match &self.pattern {
+            // like plain paths, a glob matching a directory covers all of its contents
+            Some(Pattern::Glob(glob)) => Path::new(path).ancestors().any(|p| glob.is_match(p)),
             Some(patt) => patt.is_match(path),
             None => is_within(path, &self.raw.canonicalized),
         }
@@ -188,21 +207,51 @@ impl AsRef<Path> for DepPattern {
 impl Display for DepPattern {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.pattern {
-            Some(p) => f.write_str(p.as_str()),
+            Some(Pattern::Glob(glob)) => f.write_str(glob.glob().glob()),
+            Some(Pattern::Regex(regex)) => f.write_str(regex.as_str()),
             None => f.write_str(&self.raw.canonicalized),
         }
     }
 }
 
-fn to_glob_regex(pattern: &str) -> Result<Regex> {
-    let prepared = pattern
-        .replace(".", "\\.")
-        .replace("**", ".*")
-        .replace("*", "[^/\\\\]+")
-        .replace("?", ".");
+fn glob_matcher(pattern: &str, root_dir: &str) -> Result<GlobMatcher> {
+    let mut base = PathBuf::from(root_dir);
+    let mut rest = Vec::new();
 
-    let rgx = Regex::new(&prepared)?;
-    Ok(rgx)
+    // only leading `..` remain after cleaning, they are resolved against the root here so the
+    // root can be escaped independently of the pattern
+    let cleaned = Path::new(pattern).clean();
+    for component in cleaned.components() {
+        match component {
+            Component::ParentDir if rest.is_empty() => {
+                base.pop();
+            }
+            Component::Normal(part) => rest.push(
+                part.to_str()
+                    .ok_or_else(|| anyhow!("invalid glob pattern '{pattern}'"))?,
+            ),
+            _ => {}
+        }
+    }
+
+    let mut base = base
+        .to_str()
+        .ok_or_else(|| anyhow!("invalid glob root '{}'", base.display()))?
+        .to_owned();
+    // globset matches with `/` separators on every platform
+    if cfg!(windows) {
+        base = base.replace('\\', "/");
+    }
+    let glob = format!(
+        "{}/{}",
+        globset::escape(base.trim_end_matches('/')),
+        rest.join("/")
+    );
+
+    Ok(GlobBuilder::new(&glob)
+        .literal_separator(true)
+        .build()?
+        .compile_matcher())
 }
 
 /// List of supported languages/frameworks
@@ -569,8 +618,9 @@ dependencies:
     fn dep_pattern_wildcard() {
         let pat = DepPattern::new("domains/foo/services/*/proto", ".").unwrap();
 
-        assert!(pat.is_match("./domains/foo/services/bar/proto"));
-        assert!(!pat.is_match("./domains/bar/services/bar/proto"));
+        assert!(pat.is_match(&absolute("./domains/foo/services/bar/proto")));
+        assert!(!pat.is_match(&absolute("./domains/bar/services/bar/proto")));
+        assert!(!pat.is_match(&absolute("./domains/foo/services/bar/baz/proto")));
     }
 
     #[test]
@@ -585,16 +635,35 @@ dependencies:
     fn dep_pattern_wildcard_dot() {
         let pat = DepPattern::new("domains/foo/*/.hidden", ".").unwrap();
 
-        assert!(pat.is_match("./domains/foo/services/.hidden/stuff"));
-        assert!(!pat.is_match("./domains/foo/services/xhidden/stuff"));
+        assert!(pat.is_match(&absolute("./domains/foo/services/.hidden/stuff")));
+        assert!(!pat.is_match(&absolute("./domains/foo/services/xhidden/stuff")));
     }
 
     #[test]
     fn dep_pattern_wildcard_question_mark() {
         let pat = DepPattern::new("domains/foo/??hidden", ".").unwrap();
 
-        assert!(pat.is_match("./domains/foo/.xhidden/stuff"));
-        assert!(!pat.is_match("./domains/foo/.hidden/stuff"));
+        assert!(pat.is_match(&absolute("./domains/foo/.xhidden/stuff")));
+        assert!(!pat.is_match(&absolute("./domains/foo/.hidden/stuff")));
+        assert!(!pat.is_match(&absolute("./domains/foo/a/hidden/stuff")));
+    }
+
+    #[test]
+    fn dep_pattern_recursive_wildcard() {
+        let pat = DepPattern::new("services/**/*.proto", ".").unwrap();
+
+        assert!(pat.is_match(&absolute("./services/foo.proto")));
+        assert!(pat.is_match(&absolute("./services/a/b/c/foo.proto")));
+        assert!(!pat.is_match(&absolute("./services/a/foo.protox")));
+    }
+
+    #[test]
+    fn dep_pattern_wildcard_anchored() {
+        let pat = DepPattern::new("../shared/*.proto", "./apps/foo").unwrap();
+
+        assert!(pat.is_match(&absolute("./apps/shared/api.proto")));
+        assert!(!pat.is_match(&absolute("./shared/api.proto")));
+        assert!(!pat.is_match(&absolute("./other/apps/shared/api.proto")));
     }
 
     #[test]
