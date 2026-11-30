@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{Result, anyhow};
+use yaml_rust2::Yaml;
 
 use crate::cli::Opts;
 use crate::config::DepPattern;
@@ -100,18 +101,17 @@ where
         .flat_map(|entry| entry["path"].as_str().map(|x| x.to_owned()))
         .filter(|value| !value.is_empty());
 
-    let config_map_files = yaml["configMapGenerator"]
-        .as_vec()
-        .unwrap_or(&empty_list)
+    let generator_files = ["configMapGenerator", "secretGenerator"]
         .iter()
-        .flat_map(|entry| yaml_str_list(&entry["files"]));
+        .flat_map(|generator| yaml[*generator].as_vec().unwrap_or(&empty_list))
+        .flat_map(generator_sources);
 
     let all_references = resources
         .into_iter()
         .chain(bases)
         .chain(components)
         .chain(patches)
-        .chain(config_map_files);
+        .chain(generator_files);
 
     let mut dependencies = Vec::new();
 
@@ -139,6 +139,23 @@ where
     }
 
     Ok(dependencies)
+}
+
+fn generator_sources(entry: &Yaml) -> Vec<String> {
+    let files = yaml_str_list(&entry["files"])
+        .into_iter()
+        .map(|file| match file.split_once('=') {
+            Some((_key, path)) => path.to_owned(),
+            None => file,
+        });
+
+    // `env` is the deprecated single-file variant of `envs`
+    let env = entry["env"].as_str().map(|env| env.to_owned());
+
+    files
+        .chain(yaml_str_list(&entry["envs"]))
+        .chain(env)
+        .collect()
 }
 
 #[cfg(test)]
@@ -349,6 +366,42 @@ configMapGenerator:
 
         // 3 resources + kustomization.yaml
         assert_eq!(distinct_deps(deps), 4);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_generator_sources() -> Result<()> {
+        let dir = tmp()?;
+        let base_dir = dir.path();
+        let opts = mk_opts(base_dir)?;
+
+        create_kustomization(
+            base_dir,
+            "kustomization.yaml",
+            r#"
+configMapGenerator:
+  - name: my-config
+    files:
+      - key.json=config.json
+    envs:
+      - config.env
+
+secretGenerator:
+  - name: my-secret
+    env: secret.env
+    files:
+      - secret.txt
+"#,
+        )?;
+        for file in ["config.json", "config.env", "secret.env", "secret.txt"] {
+            File::create(base_dir.join(file))?;
+        }
+
+        let deps = discover(base_dir, &opts)?;
+
+        // 4 files + kustomization.yaml
+        assert_eq!(distinct_deps(deps), 5);
 
         Ok(())
     }
