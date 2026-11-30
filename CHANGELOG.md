@@ -1,6 +1,15 @@
 # Changelog
 
 
+## 2.1.0 - 2026-11-30
+
+- feature: add basic [buf](https://buf.build/) support
+- improvement: more robust globbing support
+- improvement: extend kustomize file reference support
+- improvement: support basic MSBuild properties in .NET
+- improvement: more consistent `--verbose` output
+
+
 ## 2.0.0 - 2026-11-29
 
 - breaking: remove `Buildfile.yaml` support
