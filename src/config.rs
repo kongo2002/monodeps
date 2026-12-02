@@ -335,7 +335,7 @@ pub enum DepsfileType {
     Makefile,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Depsfile {
     pub dependencies: Vec<DepPattern>,
     pub languages: Vec<Language>,

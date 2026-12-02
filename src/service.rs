@@ -306,7 +306,7 @@ fn language_analyzer(
 
 /// The `Service` is the main structure that holds all service relevant information during
 /// discovery and resolve phase.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Service {
     pub path: PathInfo,
     pub depsfile: Depsfile,
@@ -314,7 +314,7 @@ pub struct Service {
     pub trigger: Option<BuildTrigger>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AutoDependency {
     pub language: Language,
     pub pattern: DepPattern,
