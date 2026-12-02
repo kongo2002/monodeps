@@ -75,6 +75,14 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                 hash([
                     ("stage", text(NOOP)),
                     ("script", Yaml::Array(vec![text("echo nothing to do")])),
+                    // without rules, jobs are dropped in merge request pipelines
+                    (
+                        "rules",
+                        Yaml::Array(vec![hash([(
+                            "if",
+                            text("$CI_PIPELINE_SOURCE == \"parent_pipeline\""),
+                        )])]),
+                    ),
                 ])
             }
         };
@@ -234,6 +242,7 @@ stages: [noop]
 noop:
   stage: noop
   script: [echo nothing to do]
+  rules: [{if: '$CI_PIPELINE_SOURCE == "parent_pipeline"'}]
 "#,
             &render(&plan(json!([]))?, &config, &["cd".to_owned()])?,
         )?;

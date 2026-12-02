@@ -313,6 +313,8 @@ deploy-dev ./svc:
 ```
 
 - Templates can use the variables, e.g. `tags: [$AGENTS_CI]`.
+- In merge request pipelines, child jobs without `rules` are dropped, so the
+  templates need some, e.g. `rules: [{if: $CI_PIPELINE_SOURCE == "parent_pipeline"}]`.
 - Array metadata values are passed as JSON strings.
 - Without any job a `noop` job is rendered, as GitLab rejects empty
   pipelines. Without a `noop` template it runs in its own `noop` stage.
