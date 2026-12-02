@@ -5,6 +5,7 @@ description = "change detection CLI for mono-repository setups"
 name = "monodeps"
 version = "2.1.0"
 edition = "2024"
+default-run = "monodeps"
 
 [dependencies]
 anyhow = "1.0.98"

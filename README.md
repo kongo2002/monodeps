@@ -193,6 +193,61 @@ auto_discovery:
 ```
 
 
+## monoplan
+
+The release archive also contains `monoplan`, which plans CI pipeline jobs on
+top of monodeps. It determines the changed files via git, resolves the affected
+services and assigns jobs and metadata per service by running configured
+commands in each service directory.
+
+```console
+monoplan plan --base origin/main > plan.json
+```
+
+ | Command           | Description                                                   |
+ | ---               | ---                                                           |
+ | `plan --base REF` | plan the services affected by `REF..HEAD`                     |
+ | `plan --all`      | plan all discovered services                                  |
+ | `verify [PATH..]` | check that every configured command succeeds for the services |
+
+- If `HEAD` is not rebased onto `REF` the plan is empty.
+- Unresolvable revisions fail; providing the git history is up to the caller.
+- `.monoplan.yaml` (`--config`) and `.monodeps.yaml` are read from the target
+  directory.
+
+```yaml
+# additional service roots besides `Depsfile` [justfile, makefile]
+roots: [justfile]
+
+# probe output lines matching any of these regexes are ignored
+ignore: ["^echo", "^#"]
+
+jobs:
+  # without probes every affected service gets the job
+  ci:
+  # otherwise any probe printing a non-ignored line (stdout or stderr) does
+  cd:
+    any_of: ["just -n publish", "just -n deploy"]
+
+# command output is parsed as JSON and added to each planned service
+metadata:
+  agents: just ci-config
+```
+
+All commands run via `sh -c` inside the service directory. A command exiting
+non-zero fails the run. The plan is written to STDOUT:
+
+```json
+{
+  "base": "<sha>",
+  "head": "<sha>",
+  "services": [
+    {"path": "./svc", "jobs": ["ci", "cd"], "metadata": {"agents": {"ci": "lg"}}}
+  ]
+}
+```
+
+
 ## Building
 
 *monodeps* is written in Rust and can be built using the usual `cargo`

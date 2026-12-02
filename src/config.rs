@@ -328,7 +328,7 @@ impl TryFrom<&str> for Language {
     }
 }
 
-#[derive(Debug, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub enum DepsfileType {
     Depsfile,
     Justfile,

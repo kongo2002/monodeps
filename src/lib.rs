@@ -4,4 +4,4 @@ pub mod dependency;
 pub mod graph;
 pub mod path;
 pub mod service;
-mod utils;
+pub mod utils;
