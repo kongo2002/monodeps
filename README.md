@@ -232,6 +232,11 @@ jobs:
 # command output is parsed as JSON and added to each planned service
 metadata:
   agents: just ci-config
+
+# limits for delta plans (optional, these are the defaults)
+delta:
+  max_chain: 5    # consecutive delta plans before a full plan
+  max_age: 24h    # max age of the last full plan [s, m, h, d]
 ```
 
 All commands run via `sh -c` inside the service directory. A command exiting
@@ -239,6 +244,8 @@ non-zero fails the run. The plan is written to STDOUT:
 
 ```json
 {
+  "mode": "full",
+  "reason": "no previous state",
   "base": "<sha>",
   "head": "<sha>",
   "services": [
@@ -246,6 +253,29 @@ non-zero fails the run. The plan is written to STDOUT:
   ]
 }
 ```
+
+### Delta plans
+
+After a green pipeline, rebasing a branch onto a moved base usually does not
+require rebuilding everything the branch touches. With a state file of the
+last successful run, only services affected by both the branch and the base
+changes since that run are planned:
+
+```console
+monoplan plan --base origin/main --state last.json --write-state next.json
+```
+
+- `--write-state` writes the state of this run; persist it (e.g. as cache) only
+  once the whole pipeline succeeded.
+- A missing `--state` file results in a full plan; an invalid one fails.
+- The changes are compared via `git patch-id`, so a force-push of the same
+  changes rebased onto a newer base still qualifies.
+- A full plan is used instead if
+  - `--full` is given
+  - the branch changes differ from the previous run
+  - the previous base is no ancestor of the current base
+  - `delta.max_chain` or `delta.max_age` is exceeded
+- The previous base must be fetched, otherwise the run fails.
 
 
 ## Building

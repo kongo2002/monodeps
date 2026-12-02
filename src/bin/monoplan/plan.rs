@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::config::{Job, Metadata, PlanConfig};
+use crate::delta::{self, Decision, Delta, STATE_VERSION, State};
 use crate::exec::{self, par_map};
 use crate::git;
 
@@ -18,8 +19,17 @@ pub enum Source {
     All,
 }
 
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Full,
+    Delta,
+}
+
 #[derive(Serialize)]
 pub struct Plan {
+    pub mode: Mode,
+    pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,33 +67,100 @@ impl Target {
     }
 }
 
-pub fn run(ctx: &Context, config: &PlanConfig, source: &Source) -> Result<Plan> {
-    let (base, head, affected) = match source {
-        Source::All => (None, None, Service::discover(ctx)?),
-        Source::Base(rev) => {
-            let dir = Path::new(&ctx.target.canonicalized);
-            let base = git::rev_parse(dir, rev)?;
-            let head = git::rev_parse(dir, "HEAD")?;
+pub fn run(
+    ctx: &Context,
+    config: &PlanConfig,
+    source: &Source,
+    delta: &Delta,
+) -> Result<(Plan, Option<State>)> {
+    let Source::Base(rev) = source else {
+        let affected = Service::discover(ctx)?;
+        let plan = build(ctx, config, &affected, None, Mode::Full, "all services")?;
+        return Ok((plan, None));
+    };
 
-            let affected = if git::is_ancestor(dir, &base, &head)? {
-                let changed = git::changed_files(dir, &base, &head)?;
-                dependency::resolve(Service::discover(ctx)?, changed, ctx)?
-            } else {
-                eprintln!("HEAD is not rebased onto {rev}: empty plan");
-                Vec::new()
-            };
+    let dir = Path::new(&ctx.target.canonicalized);
+    let base = git::rev_parse(dir, rev)?;
+    let head = git::rev_parse(dir, "HEAD")?;
+    let revs = Some((base.clone(), head.clone()));
 
-            (Some(base), Some(head), affected)
+    if !git::is_ancestor(dir, &base, &head)? {
+        let reason = format!("HEAD is not rebased onto {rev}");
+        return Ok((build(ctx, config, &[], revs, Mode::Full, &reason)?, None));
+    }
+
+    let patch_id = git::patch_id(dir, &base, &head)?;
+    let decision = delta::decide(dir, delta, &config.delta, &base, &patch_id)?;
+
+    let services = Service::discover(ctx)?;
+    let changed = git::changed_files(dir, &base, &head)?;
+
+    let (mode, reason, affected, chain, full_build_at) = match decision {
+        Decision::Full(reason) => {
+            let affected = dependency::resolve(services, changed, ctx)?;
+            (Mode::Full, reason, affected, 0, delta.now)
+        }
+        Decision::Delta(previous) => {
+            // only services affected by this branch AND by what landed on the base since
+            // the last green run need revalidation
+            let by_branch = dependency::resolve(services.clone(), changed, ctx)?;
+            let by_base = dependency::resolve(
+                services,
+                git::changed_files(dir, &previous.base, &base)?,
+                ctx,
+            )?;
+            let affected = by_branch
+                .into_iter()
+                .filter(|svc| {
+                    by_base
+                        .iter()
+                        .any(|other| other.path.canonicalized == svc.path.canonicalized)
+                })
+                .collect();
+            let reason = format!("revalidating base changes since {}", previous.base);
+            (
+                Mode::Delta,
+                reason,
+                affected,
+                previous.chain + 1,
+                previous.full_build_at,
+            )
         }
     };
 
-    let targets = Target::sorted(&affected, ctx);
+    let plan = build(ctx, config, &affected, revs, mode, &reason)?;
+    let state = State {
+        version: STATE_VERSION,
+        base,
+        head,
+        patch_id,
+        chain,
+        full_build_at,
+    };
+
+    Ok((plan, Some(state)))
+}
+
+fn build(
+    ctx: &Context,
+    config: &PlanConfig,
+    affected: &[Service],
+    revs: Option<(String, String)>,
+    mode: Mode,
+    reason: &str,
+) -> Result<Plan> {
+    eprintln!("{mode:?} build: {reason}");
+
+    let targets = Target::sorted(affected, ctx);
     let services = collect(par_map(&targets, |target| plan_service(target, config)))?
         .into_iter()
         .flatten()
         .collect();
+    let (base, head) = revs.unzip();
 
     Ok(Plan {
+        mode,
+        reason: reason.to_owned(),
         base,
         head,
         services,
@@ -180,8 +257,9 @@ pub mod tests {
     use regex::Regex;
     use serde_json::json;
 
-    use super::{Source, run};
+    use super::{Mode, Plan, Source, run};
     use crate::config::{Job, Metadata, PlanConfig};
+    use crate::delta::{Delta, State};
 
     pub fn write_files(root: &Path, files: &[(&str, &str)]) -> Result<()> {
         for (file, content) in files {
@@ -265,9 +343,12 @@ pub mod tests {
                 key: "agents".to_owned(),
                 command: r#"printf '{"ci": "small"}'"#.to_owned(),
             }],
+            delta: Default::default(),
         };
+        let delta = Delta::default();
 
-        let plan = serde_json::to_value(run(&ctx, &config, &Source::Base(base.clone()))?)?;
+        let plan = run(&ctx, &config, &Source::Base(base.clone()), &delta)?.0;
+        let plan = serde_json::to_value(plan)?;
         assert_eq!(
             json!([
                 {"path": "./a", "jobs": ["ci", "cd"], "metadata": {"agents": {"ci": "small"}}},
@@ -282,10 +363,126 @@ pub mod tests {
         let moved_base = commit_all(root, "change c")?;
         git(root, &["checkout", "-q", "feature"])?;
 
-        let not_rebased = run(&ctx, &config, &Source::Base(moved_base))?;
+        let (not_rebased, state) = run(&ctx, &config, &Source::Base(moved_base), &delta)?;
         assert!(not_rebased.services.is_empty());
+        assert!(state.is_none());
 
-        assert!(run(&ctx, &config, &Source::Base("does-not-exist".to_owned())).is_err());
+        let missing = Source::Base("does-not-exist".to_owned());
+        assert!(run(&ctx, &config, &missing, &delta).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn plan_delta() -> Result<()> {
+        let dir = tempfile::Builder::default().prefix("monoplan").tempdir()?;
+        let root = dir.path();
+        git(root, &["init", "-q", "-b", "main"])?;
+        write_files(
+            root,
+            &[
+                ("a/Depsfile", ""),
+                ("b/Depsfile", "dependencies:\n  - ../a\n"),
+                ("c/Depsfile", ""),
+            ],
+        )?;
+        let base = commit_all(root, "initial")?;
+
+        git(root, &["checkout", "-q", "-b", "feature"])?;
+        write_files(root, &[("a/src", "")])?;
+        let old_head = commit_all(root, "change a")?;
+
+        let ctx = mk_context(root)?;
+        let config = PlanConfig {
+            roots: vec![],
+            ignore: vec![],
+            jobs: vec![Job {
+                name: "ci".to_owned(),
+                any_of: vec![],
+            }],
+            metadata: vec![],
+            delta: Default::default(),
+        };
+        let plan = |previous: &State, force_full: bool, now: u64| -> Result<(Plan, State)> {
+            let delta = Delta {
+                previous: Some(previous.clone()),
+                force_full,
+                now,
+            };
+            let (plan, state) = run(&ctx, &config, &Source::Base("main".to_owned()), &delta)?;
+            Ok((plan, state.expect("state")))
+        };
+        let paths = |plan: &Plan| -> Vec<String> {
+            plan.services.iter().map(|svc| svc.path.clone()).collect()
+        };
+
+        let initial = Delta {
+            now: 1000,
+            ..Delta::default()
+        };
+        let (full, state) = run(&ctx, &config, &Source::Base("main".to_owned()), &initial)?;
+        let state = state.expect("state");
+        assert_eq!(Mode::Full, full.mode);
+        assert_eq!(vec!["./a", "./b"], paths(&full));
+        assert_eq!(
+            (base.as_str(), 0, 1000),
+            (state.base.as_str(), state.chain, state.full_build_at)
+        );
+
+        git(root, &["checkout", "-q", "main"])?;
+        write_files(root, &[("b/src", ""), ("c/src", "")])?;
+        let moved_base = commit_all(root, "change b and c")?;
+        git(root, &["checkout", "-q", "feature"])?;
+        git(root, &["rebase", "-q", "main"])?;
+
+        let (delta, next) = plan(&state, false, 1060)?;
+        assert_eq!(Mode::Delta, delta.mode);
+        assert_eq!(vec!["./b"], paths(&delta));
+        assert_eq!(state.patch_id, next.patch_id);
+        assert_eq!(
+            (moved_base.as_str(), 1, 1000),
+            (next.base.as_str(), next.chain, next.full_build_at)
+        );
+
+        let fallbacks = [
+            (state.clone(), true, 1060),
+            (
+                State {
+                    chain: 5,
+                    ..state.clone()
+                },
+                false,
+                1060,
+            ),
+            (state.clone(), false, 1001 + 24 * 60 * 60),
+            (
+                State {
+                    patch_id: "other".to_owned(),
+                    ..state.clone()
+                },
+                false,
+                1060,
+            ),
+            (
+                State {
+                    base: old_head,
+                    ..state.clone()
+                },
+                false,
+                1060,
+            ),
+        ];
+        for (previous, force_full, now) in fallbacks {
+            let (full, next) = plan(&previous, force_full, now)?;
+            assert_eq!(Mode::Full, full.mode, "{}", full.reason);
+            assert_eq!(vec!["./a", "./b"], paths(&full));
+            assert_eq!((0, now), (next.chain, next.full_build_at));
+        }
+
+        let unknown = State {
+            base: "0".repeat(40),
+            ..state
+        };
+        assert!(plan(&unknown, false, 1060).is_err());
         Ok(())
     }
 }

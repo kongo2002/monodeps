@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 use env_logger::Env;
@@ -9,9 +10,11 @@ use monodeps::context::Context;
 use monodeps::path::PathInfo;
 
 use self::config::PlanConfig;
+use self::delta::{Delta, State};
 use self::plan::Source;
 
 mod config;
+mod delta;
 mod exec;
 mod git;
 mod plan;
@@ -27,6 +30,9 @@ struct Args {
     command: Command,
     target: PathInfo,
     config: PathBuf,
+    state: Option<PathBuf>,
+    write_state: Option<PathBuf>,
+    full: bool,
 }
 
 fn main() {
@@ -61,7 +67,22 @@ fn run() -> Result<()> {
 
     match args.command {
         Command::Plan(source) => {
-            let plan = plan::run(&ctx, &config, &source)?;
+            let delta = Delta {
+                previous: args
+                    .state
+                    .as_deref()
+                    .map(State::load)
+                    .transpose()?
+                    .flatten(),
+                force_full: args.full,
+                now: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+            };
+            let (plan, state) = plan::run(&ctx, &config, &source, &delta)?;
+
+            if let (Some(path), Some(state)) = (&args.write_state, state) {
+                state.write(path)?;
+            }
+
             let mut stdout = std::io::stdout().lock();
             serde_json::to_writer(&mut stdout, &plan)?;
             writeln!(stdout)?;
@@ -87,6 +108,14 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
     );
     opts.optopt("", "base", "git revision to plan changes against", "REF");
     opts.optflag("", "all", "plan all discovered services");
+    opts.optopt(
+        "",
+        "state",
+        "state of the last successful run for delta planning",
+        "FILE",
+    );
+    opts.optopt("", "write-state", "write the state of this run", "FILE");
+    opts.optflag("", "full", "force a full (non-delta) plan");
     opts.optflag("", "version", "print version");
     opts.optflag("h", "help", "show help");
 
@@ -104,6 +133,13 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
 
     let base = matches.opt_str("base");
     let all = matches.opt_present("all");
+    let state = matches.opt_str("state").map(PathBuf::from);
+    let write_state = matches.opt_str("write-state").map(PathBuf::from);
+    let full = matches.opt_present("full");
+
+    if base.is_none() && (state.is_some() || write_state.is_some() || full) {
+        bail!("--state, --write-state and --full require 'plan --base'");
+    }
 
     let command = match matches.free.first().map(String::as_str) {
         Some("plan") => {
@@ -139,6 +175,9 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
         command,
         target,
         config,
+        state,
+        write_state,
+        full,
     }))
 }
 
@@ -151,7 +190,9 @@ affected services via monodeps and assigns jobs and metadata per service
 based on the probe commands configured in .monoplan.yaml.
 
 Commands:
-    plan            print the plan as JSON (requires --base or --all)
+    plan            print the plan as JSON (requires --base or --all);
+                    with --state, plan only services affected by both
+                    this branch and the base changes since that state
     verify [PATH..] check that all configured commands succeed for the
                     services owning PATH (default: all services)"#
     )
@@ -180,6 +221,22 @@ mod tests {
             base.command
         );
         assert!(base.config.ends_with(".monoplan.yaml"));
+        assert!(base.state.is_none() && !base.full);
+
+        let delta = parse(&[
+            "plan",
+            "--base",
+            "x",
+            "--state",
+            "in",
+            "--write-state",
+            "out",
+            "--full",
+        ])?;
+        assert_eq!(Some("in".into()), delta.state);
+        assert_eq!(Some("out".into()), delta.write_state);
+        assert!(delta.full);
+
         assert_eq!(
             Command::Plan(Source::All),
             parse(&["plan", "--all"])?.command
@@ -193,13 +250,16 @@ mod tests {
 
     #[test]
     fn invalid_commands() {
-        let cases: [&[&str]; 6] = [
+        let cases: [&[&str]; 9] = [
             &[],
             &["deploy"],
             &["plan"],
             &["plan", "--base", "x", "--all"],
             &["plan", "--all", "extra"],
             &["verify", "--all"],
+            &["plan", "--all", "--state", "x"],
+            &["plan", "--all", "--full"],
+            &["verify", "--write-state", "x"],
         ];
 
         for args in cases {

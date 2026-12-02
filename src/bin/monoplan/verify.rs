@@ -105,6 +105,7 @@ mod tests {
                 key: "agents".to_owned(),
                 command: "cat ok".to_owned(),
             }],
+            delta: Default::default(),
         };
 
         let err = run(&ctx, &config, &[]).unwrap_err();

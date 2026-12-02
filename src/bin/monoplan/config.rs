@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use monodeps::config::DepsfileType;
@@ -12,6 +13,21 @@ pub struct PlanConfig {
     pub ignore: Vec<Regex>,
     pub jobs: Vec<Job>,
     pub metadata: Vec<Metadata>,
+    pub delta: DeltaLimits,
+}
+
+pub struct DeltaLimits {
+    pub max_chain: u32,
+    pub max_age: Duration,
+}
+
+impl Default for DeltaLimits {
+    fn default() -> Self {
+        Self {
+            max_chain: 5,
+            max_age: Duration::from_secs(24 * 60 * 60),
+        }
+    }
 }
 
 pub struct Job {
@@ -31,7 +47,11 @@ impl PlanConfig {
     }
 
     fn from_yaml(yaml: &Yaml) -> Result<Self> {
-        mapping(yaml, "config", &["roots", "ignore", "jobs", "metadata"])?;
+        mapping(
+            yaml,
+            "config",
+            &["roots", "ignore", "jobs", "metadata", "delta"],
+        )?;
 
         let roots = str_list(&yaml["roots"], "roots")?
             .iter()
@@ -87,8 +107,47 @@ impl PlanConfig {
             ignore,
             jobs,
             metadata,
+            delta: delta_limits(&yaml["delta"])?,
         })
     }
+}
+
+fn delta_limits(yaml: &Yaml) -> Result<DeltaLimits> {
+    let defaults = DeltaLimits::default();
+    if matches!(yaml, Yaml::BadValue | Yaml::Null) {
+        return Ok(defaults);
+    }
+    mapping(yaml, "delta", &["max_chain", "max_age"])?;
+
+    let max_chain = match &yaml["max_chain"] {
+        Yaml::BadValue => defaults.max_chain,
+        Yaml::Integer(value) => u32::try_from(*value)
+            .map_err(|_| anyhow!("delta.max_chain: expected a non-negative integer"))?,
+        _ => bail!("delta.max_chain: expected a non-negative integer"),
+    };
+
+    let max_age = match &yaml["max_age"] {
+        Yaml::BadValue => defaults.max_age,
+        Yaml::String(value) => parse_duration(value)
+            .ok_or_else(|| anyhow!("delta.max_age: expected <number><s|m|h|d>, got '{value}'"))?,
+        _ => bail!("delta.max_age: expected <number><s|m|h|d>"),
+    };
+
+    Ok(DeltaLimits { max_chain, max_age })
+}
+
+fn parse_duration(input: &str) -> Option<Duration> {
+    let unit = input.chars().last()?;
+    let seconds = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 60 * 60,
+        'd' => 24 * 60 * 60,
+        _ => return None,
+    };
+    let value: u64 = input[..input.len() - unit.len_utf8()].parse().ok()?;
+
+    value.checked_mul(seconds).map(Duration::from_secs)
 }
 
 // an empty `allowed` accepts any key
@@ -135,6 +194,8 @@ fn str_list(yaml: &Yaml, what: &str) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use anyhow::Result;
     use monodeps::config::DepsfileType;
     use yaml_rust2::YamlLoader;
@@ -157,6 +218,9 @@ jobs:
     any_of: ["just -n publish", "just -n deploy"]
 metadata:
   agents: just ci-config
+delta:
+  max_chain: 2
+  max_age: 90m
 "#,
         )?;
 
@@ -168,6 +232,12 @@ metadata:
         assert_eq!(2, config.jobs[1].any_of.len());
         assert_eq!("agents", config.metadata[0].key);
         assert_eq!("just ci-config", config.metadata[0].command);
+        assert_eq!(2, config.delta.max_chain);
+        assert_eq!(Duration::from_secs(90 * 60), config.delta.max_age);
+
+        let defaults = parse("jobs: {ci: {}}")?.delta;
+        assert_eq!(5, defaults.max_chain);
+        assert_eq!(Duration::from_secs(24 * 60 * 60), defaults.max_age);
         Ok(())
     }
 
@@ -184,6 +254,10 @@ metadata:
                 "jobs: {ci: {}}\nmetadata: {agents: [1]}",
                 "expected a command",
             ),
+            ("jobs: {ci: {}}\ndelta: {max_chain: -1}", "non-negative"),
+            ("jobs: {ci: {}}\ndelta: {max_age: 24}", "max_age"),
+            ("jobs: {ci: {}}\ndelta: {max_age: 24x}", "max_age"),
+            ("jobs: {ci: {}}\ndelta: {max_age: h}", "max_age"),
         ];
 
         for (content, expected) in cases {
