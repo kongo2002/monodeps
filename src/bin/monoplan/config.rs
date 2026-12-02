@@ -14,6 +14,15 @@ pub struct PlanConfig {
     pub jobs: Vec<Job>,
     pub metadata: Vec<Metadata>,
     pub delta: DeltaLimits,
+    pub gitlab: GitlabConfig,
+}
+
+#[derive(Default)]
+pub struct GitlabConfig {
+    pub include: Option<String>,
+    pub noop: Option<String>,
+    // job name -> hidden job templates, chained via `needs` in order
+    pub jobs: Vec<(String, Vec<String>)>,
 }
 
 pub struct DeltaLimits {
@@ -50,7 +59,7 @@ impl PlanConfig {
         mapping(
             yaml,
             "config",
-            &["roots", "ignore", "jobs", "metadata", "delta"],
+            &["roots", "ignore", "jobs", "metadata", "delta", "render"],
         )?;
 
         let roots = str_list(&yaml["roots"], "roots")?
@@ -105,10 +114,72 @@ impl PlanConfig {
         Ok(Self {
             roots,
             ignore,
-            jobs,
             metadata,
             delta: delta_limits(&yaml["delta"])?,
+            gitlab: gitlab_config(&yaml["render"], &jobs)?,
+            jobs,
         })
+    }
+}
+
+fn gitlab_config(render: &Yaml, jobs: &[Job]) -> Result<GitlabConfig> {
+    if matches!(render, Yaml::BadValue | Yaml::Null) {
+        return Ok(GitlabConfig::default());
+    }
+    mapping(render, "render", &["gitlab"])?;
+
+    let yaml = &render["gitlab"];
+    if matches!(yaml, Yaml::BadValue | Yaml::Null) {
+        return Ok(GitlabConfig::default());
+    }
+    mapping(yaml, "render.gitlab", &["include", "noop", "jobs"])?;
+
+    let templates = match &yaml["jobs"] {
+        Yaml::BadValue | Yaml::Null => Vec::new(),
+        other => mapping(other, "render.gitlab.jobs", &[])?
+            .iter()
+            .map(|(name, templates)| {
+                let name = key_str(name, "render.gitlab.jobs")?;
+                let what = format!("render.gitlab.jobs.{name}");
+                if !jobs.iter().any(|job| job.name == name) {
+                    bail!("{what}: unknown job");
+                }
+                let templates = str_list(templates, &what)?;
+                if templates.is_empty() {
+                    bail!("{what}: expected at least one template");
+                }
+                for template in &templates {
+                    template_name(template, &what)?;
+                }
+                Ok((name, templates))
+            })
+            .collect::<Result<_>>()?,
+    };
+
+    let noop = opt_str(&yaml["noop"], "render.gitlab.noop")?;
+    if let Some(noop) = &noop {
+        template_name(noop, "render.gitlab.noop")?;
+    }
+
+    Ok(GitlabConfig {
+        include: opt_str(&yaml["include"], "render.gitlab.include")?,
+        noop,
+        jobs: templates,
+    })
+}
+
+fn template_name(template: &str, what: &str) -> Result<()> {
+    match template.strip_prefix('.') {
+        Some(name) if !name.is_empty() => Ok(()),
+        _ => bail!("{what}: expected a hidden job template like '.build', got '{template}'"),
+    }
+}
+
+fn opt_str(yaml: &Yaml, what: &str) -> Result<Option<String>> {
+    match yaml {
+        Yaml::BadValue | Yaml::Null => Ok(None),
+        Yaml::String(value) => Ok(Some(value.clone())),
+        _ => bail!("{what}: expected a string"),
     }
 }
 
@@ -221,6 +292,12 @@ metadata:
 delta:
   max_chain: 2
   max_age: 90m
+render:
+  gitlab:
+    include: .gitlab/monoplan.yml
+    noop: .noop
+    jobs:
+      cd: [.publish, .deploy-dev]
 "#,
         )?;
 
@@ -234,6 +311,18 @@ delta:
         assert_eq!("just ci-config", config.metadata[0].command);
         assert_eq!(2, config.delta.max_chain);
         assert_eq!(Duration::from_secs(90 * 60), config.delta.max_age);
+        assert_eq!(
+            Some(".gitlab/monoplan.yml"),
+            config.gitlab.include.as_deref()
+        );
+        assert_eq!(Some(".noop"), config.gitlab.noop.as_deref());
+        assert_eq!(
+            vec![(
+                "cd".to_owned(),
+                vec![".publish".to_owned(), ".deploy-dev".to_owned()]
+            )],
+            config.gitlab.jobs
+        );
 
         let defaults = parse("jobs: {ci: {}}")?.delta;
         assert_eq!(5, defaults.max_chain);
@@ -258,6 +347,30 @@ delta:
             ("jobs: {ci: {}}\ndelta: {max_age: 24}", "max_age"),
             ("jobs: {ci: {}}\ndelta: {max_age: 24x}", "max_age"),
             ("jobs: {ci: {}}\ndelta: {max_age: h}", "max_age"),
+            (
+                "jobs: {ci: {}}\nrender: {github: {}}",
+                "unknown key 'github'",
+            ),
+            (
+                "jobs: {ci: {}}\nrender: {gitlab: {jobs: {cd: [.x]}}}",
+                "unknown job",
+            ),
+            (
+                "jobs: {ci: {}}\nrender: {gitlab: {jobs: {ci: []}}}",
+                "at least one",
+            ),
+            (
+                "jobs: {ci: {}}\nrender: {gitlab: {jobs: {ci: [build]}}}",
+                "hidden job",
+            ),
+            (
+                "jobs: {ci: {}}\nrender: {gitlab: {noop: '.'}}",
+                "hidden job",
+            ),
+            (
+                "jobs: {ci: {}}\nrender: {gitlab: {include: [a]}}",
+                "expected a string",
+            ),
         ];
 
         for (content, expected) in cases {

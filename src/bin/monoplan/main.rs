@@ -2,7 +2,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use env_logger::Env;
 use getopts::Options;
 use monodeps::config::Config;
@@ -17,6 +17,7 @@ mod config;
 mod delta;
 mod exec;
 mod git;
+mod gitlab;
 mod plan;
 mod verify;
 
@@ -24,6 +25,11 @@ mod verify;
 enum Command {
     Plan(Source),
     Verify(Vec<String>),
+    // reads the plan from STDIN without a file
+    RenderGitlab {
+        jobs: Vec<String>,
+        plan: Option<PathBuf>,
+    },
 }
 
 struct Args {
@@ -53,20 +59,10 @@ fn run() -> Result<()> {
     };
 
     let config = PlanConfig::load(&args.config)?;
-    let monodeps_config = Path::new(&args.target.canonicalized).join(".monodeps.yaml");
-    let monodeps_config = if monodeps_config.exists() {
-        Config::new(&monodeps_config.to_string_lossy(), &args.target)?
-    } else {
-        Config::default()
-    };
-    let ctx = Context {
-        target: args.target,
-        config: monodeps_config,
-        supported_roots: config.roots.clone(),
-    };
 
     match args.command {
         Command::Plan(source) => {
+            let ctx = context(args.target, &config)?;
             let delta = Delta {
                 previous: args
                     .state
@@ -88,12 +84,37 @@ fn run() -> Result<()> {
             writeln!(stdout)?;
         }
         Command::Verify(paths) => {
+            let ctx = context(args.target, &config)?;
             let count = verify::run(&ctx, &config, &paths)?;
             eprintln!("verified {count} service(s)");
+        }
+        Command::RenderGitlab { jobs, plan } => {
+            let content = match &plan {
+                Some(path) => std::fs::read_to_string(path)
+                    .with_context(|| format!("cannot read plan {}", path.display()))?,
+                None => std::io::read_to_string(std::io::stdin())?,
+            };
+            let plan = serde_json::from_str(&content).context("invalid plan")?;
+            print!("{}", gitlab::render(&plan, &config, &jobs)?);
         }
     }
 
     Ok(())
+}
+
+fn context(target: PathInfo, config: &PlanConfig) -> Result<Context> {
+    let monodeps_config = Path::new(&target.canonicalized).join(".monodeps.yaml");
+    let monodeps_config = if monodeps_config.exists() {
+        Config::new(&monodeps_config.to_string_lossy(), &target)?
+    } else {
+        Config::default()
+    };
+
+    Ok(Context {
+        target,
+        config: monodeps_config,
+        supported_roots: config.roots.clone(),
+    })
 }
 
 // `None` if the invocation was fully handled (help, version)
@@ -116,6 +137,12 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
     );
     opts.optopt("", "write-state", "write the state of this run", "FILE");
     opts.optflag("", "full", "force a full (non-delta) plan");
+    opts.optmulti(
+        "",
+        "job",
+        "render only the given job [default: all]",
+        "NAME",
+    );
     opts.optflag("", "version", "print version");
     opts.optflag("h", "help", "show help");
 
@@ -136,9 +163,14 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
     let state = matches.opt_str("state").map(PathBuf::from);
     let write_state = matches.opt_str("write-state").map(PathBuf::from);
     let full = matches.opt_present("full");
+    let jobs = matches.opt_strs("job");
 
     if base.is_none() && (state.is_some() || write_state.is_some() || full) {
         bail!("--state, --write-state and --full require 'plan --base'");
+    }
+
+    if !jobs.is_empty() && matches.free.first().is_none_or(|cmd| cmd != "render") {
+        bail!("--job is only supported for 'render'");
     }
 
     let command = match matches.free.first().map(String::as_str) {
@@ -161,8 +193,21 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
             }
             Command::Verify(matches.free[1..].to_vec())
         }
-        Some(unknown) => bail!("unknown command '{unknown}' [supported: plan, verify]"),
-        None => bail!("missing command [supported: plan, verify]"),
+        Some("render") => {
+            if base.is_some() || all {
+                bail!("--base and --all are not supported for 'render'");
+            }
+            match &matches.free[1..] {
+                [format] if format == "gitlab" => Command::RenderGitlab { jobs, plan: None },
+                [format, plan] if format == "gitlab" => Command::RenderGitlab {
+                    jobs,
+                    plan: Some(plan.into()),
+                },
+                _ => bail!("usage: render gitlab [--job NAME].. [PLAN]"),
+            }
+        }
+        Some(unknown) => bail!("unknown command '{unknown}' [supported: plan, verify, render]"),
+        None => bail!("missing command [supported: plan, verify, render]"),
     };
 
     let target = PathInfo::new(matches.opt_str("t").unwrap_or(".".to_owned()), "")?;
@@ -194,7 +239,9 @@ Commands:
                     with --state, plan only services affected by both
                     this branch and the base changes since that state
     verify [PATH..] check that all configured commands succeed for the
-                    services owning PATH (default: all services)"#
+                    services owning PATH (default: all services)
+    render gitlab [PLAN]
+                    render a plan (default: STDIN) as GitLab child pipeline"#
     )
 }
 
@@ -245,12 +292,28 @@ mod tests {
             Command::Verify(vec!["a".to_owned(), "b".to_owned()]),
             parse(&["verify", "a", "b"])?.command
         );
+        assert_eq!(
+            Command::RenderGitlab {
+                jobs: vec!["ci".to_owned(), "cd".to_owned()],
+                plan: Some("plan.json".into()),
+            },
+            parse(&[
+                "render",
+                "gitlab",
+                "--job",
+                "ci",
+                "--job",
+                "cd",
+                "plan.json"
+            ])?
+            .command
+        );
         Ok(())
     }
 
     #[test]
     fn invalid_commands() {
-        let cases: [&[&str]; 9] = [
+        let cases: [&[&str]; 13] = [
             &[],
             &["deploy"],
             &["plan"],
@@ -260,6 +323,10 @@ mod tests {
             &["plan", "--all", "--state", "x"],
             &["plan", "--all", "--full"],
             &["verify", "--write-state", "x"],
+            &["render"],
+            &["render", "github"],
+            &["render", "gitlab", "--all"],
+            &["plan", "--all", "--job", "ci"],
         ];
 
         for args in cases {

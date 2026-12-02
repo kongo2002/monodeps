@@ -106,6 +106,7 @@ mod tests {
                 command: "cat ok".to_owned(),
             }],
             delta: Default::default(),
+            gitlab: Default::default(),
         };
 
         let err = run(&ctx, &config, &[]).unwrap_err();

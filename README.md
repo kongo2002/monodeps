@@ -209,6 +209,7 @@ monoplan plan --base origin/main > plan.json
  | `plan --base REF` | plan the services affected by `REF..HEAD`                     |
  | `plan --all`      | plan all discovered services                                  |
  | `verify [PATH..]` | check that every configured command succeeds for the services |
+ | `render gitlab`   | render a plan as GitLab child pipeline                        |
 
 - If `HEAD` is not rebased onto `REF` the plan is empty.
 - Unresolvable revisions fail; providing the git history is up to the caller.
@@ -276,6 +277,45 @@ monoplan plan --base origin/main --state last.json --write-state next.json
   - the previous base is no ancestor of the current base
   - `delta.max_chain` or `delta.max_age` is exceeded
 - The previous base must be fetched, otherwise the run fails.
+
+### GitLab child pipelines
+
+`render gitlab [--job NAME].. [PLAN]` turns a plan (default: STDIN) into a
+child pipeline. The actual job definitions stay in your hidden job templates;
+`--job` restricts the output, e.g. to render CI and CD pipelines separately.
+
+```yaml
+# .monoplan.yaml
+render:
+  gitlab:
+    include: .gitlab/monoplan.yml   # local include with stages and templates
+    noop: .noop                     # optional template for an empty pipeline
+    jobs:                           # optional, default: <job> -> [.<job>]
+      cd: [.publish, .deploy-dev]   # chained via needs
+```
+
+```console
+monoplan render gitlab --job cd plan.json > cd.yml
+```
+
+```yaml
+include:
+  - local: .gitlab/monoplan.yml
+publish ./svc:
+  extends: .publish
+  variables:
+    SERVICE_PATH: ./svc
+    AGENTS_CI: lg       # metadata, flattened and upper-cased
+deploy-dev ./svc:
+  extends: .deploy-dev
+  needs: [publish ./svc]
+  variables: ...
+```
+
+- Templates can use the variables, e.g. `tags: [$AGENTS_CI]`.
+- Array metadata values are passed as JSON strings.
+- Without any job a `noop` job is rendered, as GitLab rejects empty
+  pipelines. Without a `noop` template it runs in its own `noop` stage.
 
 
 ## Building

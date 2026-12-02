@@ -5,7 +5,7 @@ use monodeps::context::Context;
 use monodeps::dependency;
 use monodeps::service::Service;
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::config::{Job, Metadata, PlanConfig};
@@ -19,14 +19,14 @@ pub enum Source {
     All,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Full,
     Delta,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Plan {
     pub mode: Mode,
     pub reason: String,
@@ -37,7 +37,7 @@ pub struct Plan {
     pub services: Vec<PlannedService>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct PlannedService {
     pub path: String,
     pub jobs: Vec<String>,
@@ -344,6 +344,7 @@ pub mod tests {
                 command: r#"printf '{"ci": "small"}'"#.to_owned(),
             }],
             delta: Default::default(),
+            gitlab: Default::default(),
         };
         let delta = Delta::default();
 
@@ -401,6 +402,7 @@ pub mod tests {
             }],
             metadata: vec![],
             delta: Default::default(),
+            gitlab: Default::default(),
         };
         let plan = |previous: &State, force_full: bool, now: u64| -> Result<(Plan, State)> {
             let delta = Delta {
