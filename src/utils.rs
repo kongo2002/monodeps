@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use yaml_rust2::{Yaml, YamlLoader};
 
 /// Try to read the file at path `file` into a `Yaml` structure.
@@ -12,8 +12,11 @@ where
         bail!("cannot find file {}", file.as_ref().display())
     }
 
-    let config_content = std::fs::read_to_string(file)?;
-    let mut docs = YamlLoader::load_from_str(&config_content)?;
+    let path = file.as_ref().display();
+    let config_content =
+        std::fs::read_to_string(&file).with_context(|| format!("cannot read {path}"))?;
+    let mut docs = YamlLoader::load_from_str(&config_content)
+        .with_context(|| format!("invalid YAML in {path}"))?;
 
     if docs.is_empty() {
         // we just return an empty structure here which is ok
