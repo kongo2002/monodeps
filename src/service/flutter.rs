@@ -2,8 +2,8 @@ use anyhow::Result;
 use std::path::{Path, PathBuf};
 use yaml_rust2::Yaml;
 
-use crate::cli::Opts;
 use crate::config::DepPattern;
+use crate::context::Context;
 use crate::path::PathInfo;
 use crate::service::{ReferenceFinder, parent_dir};
 use crate::utils::{load_yaml, yaml_str_list};
@@ -106,7 +106,7 @@ impl LanguageAnalyzer for FlutterAnalyzer {
         files: &[&Path],
         dir: &str,
         _index: &RepoIndex,
-        opts: &Opts,
+        opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         let mut dependencies = Vec::new();
 

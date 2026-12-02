@@ -3,8 +3,8 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::cli::Opts;
 use crate::config::{DepPattern, GoConfig};
+use crate::context::Context;
 
 use super::index::RepoIndex;
 use super::{LanguageAnalyzer, read_lines};
@@ -23,7 +23,7 @@ impl LanguageAnalyzer for GoAnalyzer {
         files: &[&Path],
         _dir: &str,
         _index: &RepoIndex,
-        config: &Opts,
+        config: &Context,
     ) -> Result<Vec<DepPattern>> {
         let mut collected_imports = HashSet::new();
 

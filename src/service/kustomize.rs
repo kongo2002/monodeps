@@ -4,8 +4,8 @@ use std::path::Path;
 use anyhow::{Result, anyhow};
 use yaml_rust2::Yaml;
 
-use crate::cli::Opts;
 use crate::config::DepPattern;
+use crate::context::Context;
 use crate::path::canonicalize;
 use crate::utils::{load_yaml, yaml_str_list};
 
@@ -24,7 +24,7 @@ impl LanguageAnalyzer for KustomizeAnalyzer {
         files: &[&Path],
         dir: &str,
         _index: &RepoIndex,
-        _opts: &Opts,
+        _opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         let mut collected_imports = Vec::new();
 
@@ -192,8 +192,8 @@ mod tests {
         uniques.len() + non_hashes
     }
 
-    fn mk_opts(target: &Path) -> Result<Opts> {
-        let opts = Opts {
+    fn mk_opts(target: &Path) -> Result<Context> {
+        let opts = Context {
             target: PathInfo::new(target, "")?,
             config: Config {
                 auto_discovery: AutoDiscoveryConfig {
@@ -209,17 +209,13 @@ mod tests {
                 },
                 global_dependencies: vec![],
             },
-            output: crate::cli::OutputFormat::Plain,
-            verbose: true,
-            relative: false,
-            all: false,
             supported_roots: vec![],
         };
 
         Ok(opts)
     }
 
-    fn discover(base_dir: &Path, opts: &Opts) -> Result<Vec<DepPattern>> {
+    fn discover(base_dir: &Path, opts: &Context) -> Result<Vec<DepPattern>> {
         let analyzer = KustomizeAnalyzer {};
         let index = RepoIndex::build(base_dir, |_, lowercased| file_relevant(lowercased));
         let files: Vec<_> = index.files().iter().map(|f| f.path.as_path()).collect();

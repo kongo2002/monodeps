@@ -4,21 +4,16 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 use self::cli::{Operation, Opts, OutputFormat};
-use self::config::{DepPattern, Language};
-use self::path::PathInfo;
-use self::service::Service;
+use monodeps::config::{DepPattern, Language};
+use monodeps::path::{self, PathInfo};
+use monodeps::service::{self, Service};
+use monodeps::{dependency, graph};
 
 use anyhow::{Result, anyhow};
 use env_logger::Env;
 use yaml_rust2::{Yaml, YamlEmitter};
 
 mod cli;
-mod config;
-mod dependency;
-mod graph;
-mod path;
-mod service;
-mod utils;
 
 /// Main process entrypoint
 fn main() {
@@ -46,7 +41,7 @@ fn main() {
 /// cannot emulate all possible file dependencies (especially ones that are
 /// based on patterns or regular expressions).
 fn graph(opts: Opts) {
-    if let Err(err) = graph::calculate(opts) {
+    if let Err(err) = graph::calculate(&opts.context) {
         eprintln!("failed to calculate service dependency graph: {err}");
         std::process::exit(1);
     }
@@ -60,11 +55,11 @@ fn dependencies<R>(reader: R, opts: Opts)
 where
     R: BufRead,
 {
-    let services = service::Service::discover(&opts);
+    let services = service::Service::discover(&opts.context);
 
     let result = if !opts.all {
         let changed_files = bail_out(collect_changed_files(reader));
-        services.and_then(|services| dependency::resolve(services, changed_files, &opts))
+        services.and_then(|services| dependency::resolve(services, changed_files, &opts.context))
     } else {
         services
     };
@@ -94,11 +89,11 @@ where
     W: Write,
 {
     // same discovery and lookup as change detection, so both always agree on the service
-    let services: HashMap<_, _> = Service::discover(opts)?
+    let services: HashMap<_, _> = Service::discover(&opts.context)?
         .into_iter()
         .map(|svc| (svc.path.canonicalized.clone(), svc))
         .collect();
-    let root = &opts.target.canonicalized;
+    let root = &opts.context.target.canonicalized;
     let path = PathInfo::new(service_path, root)?;
     let service = dependency::owning_service(&services, Path::new(&path.canonicalized), root)?
         .ok_or_else(|| anyhow!("cannot find service for: {service_path}"))?;
@@ -138,9 +133,9 @@ where
         }
     }
 
-    if !opts.config.global_dependencies.is_empty() {
+    if !opts.context.config.global_dependencies.is_empty() {
         writeln!(w, "Dependencies (global):")?;
-        for dep in &opts.config.global_dependencies {
+        for dep in &opts.context.config.global_dependencies {
             write_dependency(&mut w, dep, None, &[], opts)?;
         }
     }
@@ -225,7 +220,7 @@ fn output(services: Vec<Service>, opts: &Opts) {
 /// relative path.
 fn service_loc<'a>(service: &'a Service, opts: &Opts) -> Cow<'a, str> {
     if opts.relative {
-        Cow::from(service.path.relative_to(&opts.target))
+        Cow::from(service.path.relative_to(&opts.context.target))
     } else {
         Cow::from(&service.path.canonicalized)
     }
@@ -233,7 +228,7 @@ fn service_loc<'a>(service: &'a Service, opts: &Opts) -> Cow<'a, str> {
 
 fn path_loc<'a>(path: &'a str, opts: &Opts) -> Cow<'a, str> {
     if opts.relative {
-        Cow::from(path::relative_to(path, &opts.target.canonicalized))
+        Cow::from(path::relative_to(path, &opts.context.target.canonicalized))
     } else {
         Cow::from(path)
     }
@@ -294,16 +289,20 @@ mod tests {
 
     use anyhow::Result;
 
-    use crate::cli::Opts;
-    use crate::config::{
+    use std::path::Path;
+
+    use monodeps::config::{
         AutoDiscoveryConfig, Config, DepPattern, DotnetConfig, FlutterConfig, GoConfig,
     };
-    use crate::path::PathInfo;
+    use monodeps::context::Context;
+    use monodeps::path::PathInfo;
+
+    use crate::cli::Opts;
     use crate::{dependencies, graph, write_validation};
 
-    fn mk_opts() -> Opts {
-        Opts {
-            target: PathInfo::new("./tests", "").unwrap(),
+    fn mk_context(target: impl AsRef<Path>) -> Context {
+        Context {
+            target: PathInfo::new(target, "").unwrap(),
             config: Config {
                 auto_discovery: AutoDiscoveryConfig {
                     go: GoConfig {
@@ -318,18 +317,24 @@ mod tests {
                 },
                 global_dependencies: vec![DepPattern::plain(".github", "./tests").unwrap()],
             },
+            supported_roots: vec![],
+        }
+    }
+
+    fn mk_opts() -> Opts {
+        Opts {
+            context: mk_context("./tests"),
             all: false,
             output: crate::cli::OutputFormat::Plain,
             verbose: true,
             relative: false,
-            supported_roots: vec![],
         }
     }
 
     #[test]
     fn validate_nested_path() -> Result<()> {
         let opts = Opts {
-            target: PathInfo::new("./tests/examples/peer", "")?,
+            context: mk_context("./tests/examples/peer"),
             relative: true,
             ..mk_opts()
         };
@@ -357,7 +362,7 @@ mod tests {
         )?;
 
         let opts = Opts {
-            target: PathInfo::new(root, "")?,
+            context: mk_context(root),
             relative: true,
             ..mk_opts()
         };
@@ -389,7 +394,7 @@ mod tests {
         }
 
         let opts = Opts {
-            target: PathInfo::new(root, "")?,
+            context: mk_context(root),
             relative: true,
             ..mk_opts()
         };
@@ -405,7 +410,7 @@ mod tests {
     #[test]
     fn validate_without_service() -> Result<()> {
         let opts = Opts {
-            target: PathInfo::new("./tests/examples/peer", "")?,
+            context: mk_context("./tests/examples/peer"),
             ..mk_opts()
         };
 

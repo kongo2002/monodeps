@@ -4,8 +4,8 @@ use regex::Regex;
 
 use anyhow::Result;
 
-use crate::cli::Opts;
 use crate::config::DepPattern;
+use crate::context::Context;
 
 use super::index::RepoIndex;
 use super::{LanguageAnalyzer, ReferenceLineFinder};
@@ -59,7 +59,7 @@ impl LanguageAnalyzer for MakefileAnalyzer {
         files: &[&Path],
         _dir: &str,
         _index: &RepoIndex,
-        _opts: &Opts,
+        _opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         let mut dependencies = Vec::new();
 

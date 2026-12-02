@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 
-use crate::cli::Opts;
 use crate::config::DepPattern;
+use crate::context::Context;
 use crate::path::PathInfo;
 
 use super::index::RepoIndex;
@@ -42,7 +42,7 @@ impl LanguageAnalyzer for JavaScriptAnalyzer {
         files: &[&Path],
         _dir: &str,
         index: &RepoIndex,
-        _opts: &Opts,
+        _opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         let mut deps = Vec::new();
 

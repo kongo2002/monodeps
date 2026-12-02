@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 
-use crate::cli::Opts;
 use crate::config::DepPattern;
+use crate::context::Context;
 use crate::path::PathInfo;
 
 use super::index::RepoIndex;
@@ -42,7 +42,7 @@ impl LanguageAnalyzer for PythonAnalyzer {
         files: &[&Path],
         dir: &str,
         index: &RepoIndex,
-        _opts: &Opts,
+        _opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         let mut deps = Vec::new();
         let all_packages = self.packages(index);
@@ -135,8 +135,8 @@ mod tests {
     use crate::service::index::RepoIndex;
     use std::fs;
 
-    use crate::cli::Opts;
     use crate::config::{AutoDiscoveryConfig, Config, DotnetConfig, FlutterConfig, GoConfig};
+    use crate::context::Context;
     use crate::path::PathInfo;
 
     use super::super::LanguageAnalyzer;
@@ -145,8 +145,8 @@ mod tests {
     const PYPROJECT_01: &str = include_str!("../../tests/resources/pyproject_01.toml");
     const PYPROJECT_02: &str = include_str!("../../tests/resources/pyproject_02.toml");
 
-    fn mk_opts(root: &std::path::Path) -> Opts {
-        Opts {
+    fn mk_opts(root: &std::path::Path) -> Context {
+        Context {
             target: PathInfo::new(root.to_str().unwrap(), "").unwrap(),
             config: Config {
                 auto_discovery: AutoDiscoveryConfig {
@@ -162,10 +162,6 @@ mod tests {
                 },
                 global_dependencies: vec![],
             },
-            all: false,
-            output: crate::cli::OutputFormat::Plain,
-            verbose: false,
-            relative: false,
             supported_roots: vec![],
         }
     }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::cli::Opts;
+use crate::context::Context;
 use crate::path::PathInfo;
 use crate::service::{BuildTrigger, Service};
 use anyhow::{Result, anyhow};
@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 pub fn resolve(
     mut services: Vec<Service>,
     changed_files: Vec<String>,
-    opts: &Opts,
+    opts: &Context,
 ) -> Result<Vec<Service>> {
     let canon_changed_files: Vec<_> = changed_files
         .into_iter()
@@ -183,7 +183,7 @@ fn service_has_dependency<'a>(
 fn check_file_dependency(
     services: &mut HashMap<String, Service>,
     pattern: &PathInfo,
-    opts: &Opts,
+    opts: &Context,
 ) -> Result<Option<PathInfo>> {
     let Some(parent) = Path::new(&pattern.canonicalized).parent() else {
         return Ok(None);

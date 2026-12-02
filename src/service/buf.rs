@@ -4,8 +4,8 @@ use std::sync::OnceLock;
 use anyhow::{Result, anyhow};
 use yaml_rust2::Yaml;
 
-use crate::cli::Opts;
 use crate::config::DepPattern;
+use crate::context::Context;
 use crate::path::{canonicalize, is_within};
 use crate::utils::{load_yaml, yaml_str_list};
 
@@ -98,7 +98,7 @@ impl LanguageAnalyzer for BufAnalyzer {
         _files: &[&Path],
         dir: &str,
         index: &RepoIndex,
-        _opts: &Opts,
+        _opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         let mut dependencies = Vec::new();
 

@@ -4,8 +4,8 @@ use std::sync::OnceLock;
 
 use anyhow::Result;
 
-use crate::cli::Opts;
 use crate::config::DepPattern;
+use crate::context::Context;
 use crate::path::PathInfo;
 
 use super::index::RepoIndex;
@@ -67,7 +67,7 @@ impl LanguageAnalyzer for ProtoAnalyzer {
         files: &[&Path],
         _dir: &str,
         index: &RepoIndex,
-        _opts: &Opts,
+        _opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         self.imports.resolve(files, index)
     }

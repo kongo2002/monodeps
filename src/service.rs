@@ -6,8 +6,8 @@ use std::io::{BufRead, BufReader, Lines};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::cli::Opts;
 use crate::config::{DepPattern, Depsfile, DepsfileType, Language};
+use crate::context::Context;
 use crate::path::PathInfo;
 use anyhow::{Result, anyhow};
 use serde::Serialize;
@@ -99,7 +99,7 @@ trait LanguageAnalyzer {
         files: &[&Path],
         dir: &str,
         index: &RepoIndex,
-        opts: &Opts,
+        opts: &Context,
     ) -> Result<Vec<DepPattern>>;
 
     /// Whether the analyzer only applies to services containing any of its relevant files.
@@ -137,7 +137,7 @@ struct Analyzer {
 impl Analyzer {
     /// Create a new `Analyzer` instance. It can be used across multiple different services,
     /// meaning you usually have to instantiate only one instance for process.
-    fn new(opts: &Opts) -> Analyzer {
+    fn new(opts: &Context) -> Analyzer {
         let proto_imports = Rc::new(ProtoImports::new(opts.target.clone()));
 
         // collect all language analyzers that are properly configured and enabled
@@ -158,7 +158,7 @@ impl Analyzer {
 
     /// Index all files below `root` that are either a service root or relevant to any of the
     /// enabled language analyzers.
-    fn index(&self, root: &str, opts: &Opts) -> RepoIndex {
+    fn index(&self, root: &str, opts: &Context) -> RepoIndex {
         let languages: Vec<_> = self.analyzers.keys().copied().collect();
 
         RepoIndex::build(root, |name, lowercased| {
@@ -176,7 +176,7 @@ impl Analyzer {
         languages: &[Language],
         index: &RepoIndex,
         dir: &str,
-        opts: &Opts,
+        opts: &Context,
     ) -> Vec<AutoDependency> {
         let analyzers: Vec<_> = languages
             .iter()
@@ -274,7 +274,7 @@ impl Analyzer {
 /// Initialize a new `LanguageAnalyzer` for the given `language`.
 fn language_analyzer(
     language: Language,
-    opts: &Opts,
+    opts: &Context,
     proto_imports: &Rc<ProtoImports>,
 ) -> Option<Box<dyn LanguageAnalyzer>> {
     match language {
@@ -343,14 +343,14 @@ impl Service {
         self.trigger.replace(trigger);
     }
 
-    /// Run the main service discovery, meaning service root lookup (according to given `Opts`),
+    /// Run the main service discovery, meaning service root lookup (according to given `Context`),
     /// parsing of Depsfiles, auto-discovery the available languages and finally the auto-discovery
     /// of dependencies.
     fn discover_service(
         analyzer: &Analyzer,
         index: &RepoIndex,
         ctx: ServiceContext,
-        opts: &Opts,
+        opts: &Context,
     ) -> Result<Service> {
         // read/parse dependency file (depsfile, justfile...) and extract
         // any potential explicitly listed dependencies
@@ -391,10 +391,10 @@ impl Service {
         })
     }
 
-    /// Run the main discovery routine according to the given `Opts`. In general, this would try to
+    /// Run the main discovery routine according to the given `Context`. In general, this would try to
     /// discover all available services in the target directory and run the discovery step for each
     /// of them (see `discover_service`).
-    pub fn discover(opts: &Opts) -> Result<Vec<Service>> {
+    pub fn discover(opts: &Context) -> Result<Vec<Service>> {
         let analyzer = Analyzer::new(opts);
         let root_dir = &opts.target.canonicalized;
         let index = analyzer.index(root_dir, opts);
@@ -569,7 +569,7 @@ where
     None
 }
 
-fn map_depsfile(filename: &str, opts: &Opts) -> Option<DepsfileType> {
+fn map_depsfile(filename: &str, opts: &Context) -> Option<DepsfileType> {
     let filetype = match filename {
         "Depsfile" => Some(DepsfileType::Depsfile),
         "justfile" => Some(DepsfileType::Justfile),
@@ -590,7 +590,7 @@ struct ServiceContext {
 }
 
 impl ServiceContext {
-    fn from_depsfile(path: PathBuf, root_dir: &str, opts: &Opts) -> Option<ServiceContext> {
+    fn from_depsfile(path: PathBuf, root_dir: &str, opts: &Context) -> Option<ServiceContext> {
         let filetype = map_depsfile(path.file_name()?.to_str()?, opts)?;
 
         if !path.is_file() {
@@ -612,7 +612,7 @@ impl ServiceContext {
     /// Merge will combine the information from two ServiceContexts
     /// and keep the most "important" values, depending on their
     /// precedence, mostly `Depsfile` being the most preferred.
-    fn merge(&mut self, other: ServiceContext, opts: &Opts) {
+    fn merge(&mut self, other: ServiceContext, opts: &Context) {
         if self.filetype == DepsfileType::Depsfile || !opts.is_supported(&other.filetype) {
             return;
         }
@@ -636,28 +636,33 @@ where
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::io::Cursor;
     use std::path::Path;
 
     use anyhow::{Result, anyhow};
 
-    use crate::cli::Opts;
     use crate::config::{
         AutoDiscoveryConfig, Config, DepPattern, DepsfileType, DotnetConfig, FlutterConfig,
         GoConfig,
     };
+    use crate::context::Context;
+    use crate::dependency;
     use crate::path::PathInfo;
     use crate::service::ServiceContext;
-    use crate::{dependency, print_services};
 
     use super::Service;
 
     fn expect_output(services: Vec<Service>, expected_services: Vec<&str>) -> Result<()> {
-        let mut cursor = Cursor::new(Vec::new());
-        let opts = mk_opts("./tests/examples/full")?;
-        print_services(&mut cursor, services, &opts);
-
-        let output = String::from_utf8(cursor.into_inner())?;
+        let output: String = services
+            .iter()
+            .map(|svc| {
+                let trigger = svc.trigger.as_ref().map(|t| t.to_string());
+                format!(
+                    "{} [{}]\n",
+                    svc.path.canonicalized,
+                    trigger.unwrap_or_default()
+                )
+            })
+            .collect();
 
         for expected in expected_services {
             assert!(output.contains(expected), "output contains '{}'", expected);
@@ -672,8 +677,8 @@ mod tests {
             .find(|svc| svc.path.display_path.ends_with(name))
     }
 
-    fn mk_opts(target: &str) -> Result<Opts> {
-        let opts = Opts {
+    fn mk_opts(target: &str) -> Result<Context> {
+        let opts = Context {
             target: PathInfo::new(target, "")?,
             config: Config {
                 auto_discovery: AutoDiscoveryConfig {
@@ -689,10 +694,6 @@ mod tests {
                 },
                 global_dependencies: vec![],
             },
-            output: crate::cli::OutputFormat::Plain,
-            verbose: true,
-            all: false,
-            relative: false,
             supported_roots: vec![],
         };
 
@@ -738,7 +739,7 @@ mod tests {
     #[test]
     fn discover_services_duplicate_files() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let justfile_opts = Opts {
+        let justfile_opts = Context {
             supported_roots: vec![DepsfileType::Justfile],
             ..opts
         };
@@ -763,7 +764,7 @@ mod tests {
     #[test]
     fn discover_services_proto() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let makefile_opts = Opts {
+        let makefile_opts = Context {
             supported_roots: vec![DepsfileType::Makefile],
             ..opts
         };
@@ -862,7 +863,7 @@ mod tests {
     #[test]
     fn discover_services_justfile() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let justfile_opts = Opts {
+        let justfile_opts = Context {
             supported_roots: vec![DepsfileType::Justfile],
             ..opts
         };
@@ -886,7 +887,7 @@ mod tests {
     #[test]
     fn discover_services_justfile_transitive() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let justfile_opts = Opts {
+        let justfile_opts = Context {
             supported_roots: vec![DepsfileType::Justfile],
             ..opts
         };
@@ -922,7 +923,7 @@ mod tests {
     #[test]
     fn discover_services_makefile() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let makefile_opts = Opts {
+        let makefile_opts = Context {
             supported_roots: vec![DepsfileType::Makefile],
             ..opts
         };
@@ -937,7 +938,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_flutter_analysis_options() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let all_opts = Opts {
+        let all_opts = Context {
             supported_roots: vec![DepsfileType::Makefile],
             ..opts
         };
@@ -960,7 +961,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_flutter_dependency_overrides() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let all_opts = Opts {
+        let all_opts = Context {
             supported_roots: vec![DepsfileType::Makefile],
             ..opts
         };
@@ -986,7 +987,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_flutter_assets() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let all_opts = Opts {
+        let all_opts = Context {
             supported_roots: vec![DepsfileType::Makefile],
             ..opts
         };
@@ -1008,7 +1009,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_flutter_workspace() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let all_opts = Opts {
+        let all_opts = Context {
             supported_roots: vec![DepsfileType::Makefile],
             ..opts
         };
@@ -1030,7 +1031,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_flutter_fonts() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let all_opts = Opts {
+        let all_opts = Context {
             supported_roots: vec![DepsfileType::Makefile],
             ..opts
         };
@@ -1087,7 +1088,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_shared() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let all_opts = Opts {
+        let all_opts = Context {
             supported_roots: vec![DepsfileType::Makefile, DepsfileType::Justfile],
             ..opts
         };
@@ -1127,7 +1128,7 @@ mod tests {
         Ok(())
     }
 
-    fn peer_services() -> Result<(Opts, HashMap<String, Service>)> {
+    fn peer_services() -> Result<(Context, HashMap<String, Service>)> {
         let opts = mk_opts("./tests/examples/peer")?;
         let services = Service::discover(&opts)?
             .into_iter()
@@ -1183,7 +1184,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_k8s_patch() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let justfile_opts = Opts {
+        let justfile_opts = Context {
             supported_roots: vec![DepsfileType::Justfile],
             ..opts
         };
@@ -1208,7 +1209,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_justfile_imports() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let justfile_opts = Opts {
+        let justfile_opts = Context {
             supported_roots: vec![DepsfileType::Justfile],
             ..opts
         };
@@ -1234,7 +1235,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_flutter_git_deps_no_hit() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let justfile_opts = Opts {
+        let justfile_opts = Context {
             supported_roots: vec![DepsfileType::Justfile, DepsfileType::Makefile],
             ..opts
         };
@@ -1257,7 +1258,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_flutter_git_deps_hit() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let justfile_opts = Opts {
+        let justfile_opts = Context {
             supported_roots: vec![DepsfileType::Justfile, DepsfileType::Makefile],
             ..opts
         };
@@ -1299,7 +1300,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_k8s() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let justfile_opts = Opts {
+        let justfile_opts = Context {
             supported_roots: vec![DepsfileType::Justfile],
             ..opts
         };
@@ -1348,7 +1349,7 @@ mod tests {
     #[test]
     fn merge_overwrites_justfile() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let all_opts = Opts {
+        let all_opts = Context {
             supported_roots: vec![DepsfileType::Makefile, DepsfileType::Justfile],
             ..opts
         };
@@ -1375,7 +1376,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_one_service() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let all_opts = Opts {
+        let all_opts = Context {
             supported_roots: vec![DepsfileType::Makefile, DepsfileType::Justfile],
             ..opts
         };
@@ -1403,7 +1404,7 @@ mod tests {
     #[test]
     fn resolve_dependencies_global() -> Result<()> {
         let opts = mk_opts("./tests/examples/full")?;
-        let all_opts = Opts {
+        let all_opts = Context {
             supported_roots: vec![DepsfileType::Makefile, DepsfileType::Justfile],
             config: Config {
                 auto_discovery: Default::default(),

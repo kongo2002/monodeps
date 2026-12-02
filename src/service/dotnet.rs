@@ -6,10 +6,10 @@ use anyhow::{Result, anyhow};
 use regex::{Captures, Regex};
 use sxd_document::Package;
 use sxd_document::dom::Document;
-use sxd_xpath::{Context, Factory, XPath};
+use sxd_xpath::{Context as XPathContext, Factory, XPath};
 
-use crate::cli::Opts;
 use crate::config::DepPattern;
+use crate::context::Context;
 use crate::path::PathInfo;
 use crate::service::parent_dir;
 
@@ -271,7 +271,7 @@ impl DotnetAnalyzer {
         doc: &Document,
         dirs: MsBuildDirs,
     ) -> Result<Vec<String>> {
-        let context = Context::new();
+        let context = XPathContext::new();
         let nodes = match xpath.evaluate(&context, doc.root())? {
             sxd_xpath::Value::Nodeset(nodeset) => nodeset.document_order(),
             _ => vec![],
@@ -330,7 +330,7 @@ impl LanguageAnalyzer for DotnetAnalyzer {
         files: &[&Path],
         dir: &str,
         _index: &RepoIndex,
-        opts: &Opts,
+        opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         let package_namespaces = &opts.config.auto_discovery.dotnet.package_namespaces;
         let mut collected_imports = Vec::new();

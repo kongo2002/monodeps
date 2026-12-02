@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use crate::cli::Opts;
 use crate::config::DepPattern;
+use crate::context::Context;
 
 use super::index::RepoIndex;
 use super::{LanguageAnalyzer, parent_dir};
@@ -22,7 +22,7 @@ impl LanguageAnalyzer for CargoAnalyzer {
         files: &[&Path],
         _dir: &str,
         _index: &RepoIndex,
-        _opts: &Opts,
+        _opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         let mut deps = Vec::new();
 
@@ -80,16 +80,16 @@ mod tests {
     use anyhow::Result;
     use tempfile::TempDir;
 
-    use crate::cli::Opts;
     use crate::config::DepPattern;
     use crate::config::{AutoDiscoveryConfig, Config, DotnetConfig, FlutterConfig, GoConfig};
+    use crate::context::Context;
     use crate::path::PathInfo;
 
     use super::super::LanguageAnalyzer;
     use super::CargoAnalyzer;
 
-    fn mk_opts(target: &str) -> Result<Opts> {
-        Ok(Opts {
+    fn mk_opts(target: &str) -> Result<Context> {
+        Ok(Context {
             target: PathInfo::new(target, "")?,
             config: Config {
                 auto_discovery: AutoDiscoveryConfig {
@@ -105,10 +105,6 @@ mod tests {
                 },
                 global_dependencies: vec![],
             },
-            output: crate::cli::OutputFormat::Plain,
-            verbose: false,
-            all: false,
-            relative: false,
             supported_roots: vec![],
         })
     }

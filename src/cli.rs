@@ -1,8 +1,9 @@
 use anyhow::{Result, anyhow, bail};
 use getopts::Options;
 
-use crate::config::{Config, DepsfileType};
-use crate::path::PathInfo;
+use monodeps::config::{Config, DepsfileType};
+use monodeps::context::Context;
+use monodeps::path::PathInfo;
 
 #[derive(Debug, PartialEq)]
 pub enum OutputFormat {
@@ -19,23 +20,17 @@ pub enum Operation {
 }
 
 pub struct Opts {
-    pub target: PathInfo,
-    pub config: Config,
+    pub context: Context,
     pub output: OutputFormat,
     pub verbose: bool,
     pub relative: bool,
     pub all: bool,
-    pub supported_roots: Vec<DepsfileType>,
 }
 
 impl Opts {
     pub fn parse() -> Result<(Operation, Self)> {
         let args: Vec<_> = std::env::args().collect();
         Opts::parse_args(args)
-    }
-
-    pub fn is_supported(&self, filetype: &DepsfileType) -> bool {
-        *filetype == DepsfileType::Depsfile || self.supported_roots.contains(filetype)
     }
 
     fn parse_args(args: Vec<String>) -> Result<(Operation, Self)> {
@@ -119,13 +114,15 @@ impl Opts {
         Ok((
             operation,
             Self {
-                target,
-                config,
+                context: Context {
+                    target,
+                    config,
+                    supported_roots,
+                },
                 output,
                 verbose,
                 relative,
                 all,
-                supported_roots,
             },
         ))
     }
@@ -174,7 +171,7 @@ mod tests {
     use anyhow::Result;
 
     use crate::cli::{Operation, OutputFormat};
-    use crate::config::DepsfileType;
+    use monodeps::config::DepsfileType;
 
     use super::Opts;
 
@@ -200,8 +197,8 @@ mod tests {
     fn rootfile_justfile() -> Result<()> {
         let (_operation, opts) = args(vec!["--justfile"])?;
 
-        assert!(opts.is_supported(&DepsfileType::Justfile));
-        assert!(opts.is_supported(&DepsfileType::Depsfile));
+        assert!(opts.context.is_supported(&DepsfileType::Justfile));
+        assert!(opts.context.is_supported(&DepsfileType::Depsfile));
         Ok(())
     }
 
@@ -209,8 +206,8 @@ mod tests {
     fn rootfile_makefile() -> Result<()> {
         let (_operation, opts) = args(vec!["--makefile"])?;
 
-        assert!(opts.is_supported(&DepsfileType::Makefile));
-        assert!(opts.is_supported(&DepsfileType::Depsfile));
+        assert!(opts.context.is_supported(&DepsfileType::Makefile));
+        assert!(opts.context.is_supported(&DepsfileType::Depsfile));
         Ok(())
     }
 

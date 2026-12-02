@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::cli::Opts;
 use crate::config::DepPattern;
+use crate::context::Context;
 use crate::service::ReferenceLineFinder;
 
 use super::LanguageAnalyzer;
@@ -21,7 +21,7 @@ impl LanguageAnalyzer for JustfileAnalyzer {
         files: &[&Path],
         _dir: &str,
         _index: &RepoIndex,
-        _opts: &Opts,
+        _opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         let mut dependencies = Vec::new();
 
