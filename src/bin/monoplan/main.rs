@@ -17,6 +17,7 @@ mod config;
 mod delta;
 mod exec;
 mod git;
+mod github;
 mod gitlab;
 mod plan;
 mod render;
@@ -27,10 +28,17 @@ enum Command {
     Plan(Source),
     Verify(Vec<String>),
     // reads the plan from STDIN without a file
-    RenderGitlab {
+    Render {
+        format: Format,
         jobs: Vec<String>,
         plan: Option<PathBuf>,
     },
+}
+
+#[derive(Debug, PartialEq)]
+enum Format {
+    Github,
+    Gitlab,
 }
 
 struct Args {
@@ -89,14 +97,18 @@ fn run() -> Result<()> {
             let count = verify::run(&ctx, &config, &paths)?;
             eprintln!("verified {count} service(s)");
         }
-        Command::RenderGitlab { jobs, plan } => {
+        Command::Render { format, jobs, plan } => {
             let content = match &plan {
                 Some(path) => std::fs::read_to_string(path)
                     .with_context(|| format!("cannot read plan {}", path.display()))?,
                 None => std::io::read_to_string(std::io::stdin())?,
             };
             let plan = serde_json::from_str(&content).context("invalid plan")?;
-            print!("{}", gitlab::render(&plan, &config, &jobs)?);
+            let output = match format {
+                Format::Github => github::render(&plan, &config, &jobs)?,
+                Format::Gitlab => gitlab::render(&plan, &config, &jobs)?,
+            };
+            print!("{output}");
         }
     }
 
@@ -198,14 +210,18 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
             if base.is_some() || all {
                 bail!("--base and --all are not supported for 'render'");
             }
-            match &matches.free[1..] {
-                [format] if format == "gitlab" => Command::RenderGitlab { jobs, plan: None },
-                [format, plan] if format == "gitlab" => Command::RenderGitlab {
-                    jobs,
-                    plan: Some(plan.into()),
-                },
-                _ => bail!("usage: render gitlab [--job NAME].. [PLAN]"),
-            }
+            let usage = "usage: render <github|gitlab> [--job NAME].. [PLAN]";
+            let (format, plan) = match &matches.free[1..] {
+                [format] => (format, None),
+                [format, plan] => (format, Some(plan.into())),
+                _ => bail!(usage),
+            };
+            let format = match format.as_str() {
+                "github" => Format::Github,
+                "gitlab" => Format::Gitlab,
+                _ => bail!(usage),
+            };
+            Command::Render { format, jobs, plan }
         }
         Some(unknown) => bail!("unknown command '{unknown}' [supported: plan, verify, render]"),
         None => bail!("missing command [supported: plan, verify, render]"),
@@ -242,7 +258,10 @@ Commands:
     verify [PATH..] check that all configured commands succeed for the
                     services owning PATH (default: all services)
     render gitlab [PLAN]
-                    render a plan (default: STDIN) as GitLab child pipeline"#
+                    render a plan (default: STDIN) as GitLab child pipeline
+    render github [PLAN]
+                    render a plan (default: STDIN) as GitHub Actions matrices,
+                    one per job"#
     )
 }
 
@@ -250,7 +269,7 @@ Commands:
 mod tests {
     use anyhow::Result;
 
-    use super::{Args, Command, parse_args};
+    use super::{Args, Command, Format, parse_args};
     use crate::plan::Source;
 
     fn parse(args: &[&str]) -> Result<Args> {
@@ -294,7 +313,8 @@ mod tests {
             parse(&["verify", "a", "b"])?.command
         );
         assert_eq!(
-            Command::RenderGitlab {
+            Command::Render {
+                format: Format::Gitlab,
                 jobs: vec!["ci".to_owned(), "cd".to_owned()],
                 plan: Some("plan.json".into()),
             },
@@ -308,6 +328,14 @@ mod tests {
                 "plan.json"
             ])?
             .command
+        );
+        assert_eq!(
+            Command::Render {
+                format: Format::Github,
+                jobs: vec![],
+                plan: None,
+            },
+            parse(&["render", "github"])?.command
         );
         Ok(())
     }
@@ -325,7 +353,7 @@ mod tests {
             &["plan", "--all", "--full"],
             &["verify", "--write-state", "x"],
             &["render"],
-            &["render", "github"],
+            &["render", "bitbucket"],
             &["render", "gitlab", "--all"],
             &["plan", "--all", "--job", "ci"],
         ];

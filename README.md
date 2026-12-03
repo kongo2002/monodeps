@@ -210,6 +210,7 @@ monoplan plan --base origin/main > plan.json
  | `plan --all`      | plan all discovered services                                  |
  | `verify [PATH..]` | check that every configured command succeeds for the services |
  | `render gitlab`   | render a plan as GitLab child pipeline                        |
+ | `render github`   | render a plan as GitHub Actions matrices                      |
 
 - If `HEAD` is not rebased onto `REF` the plan is empty.
 - Unresolvable revisions fail; providing the git history is up to the caller.
@@ -318,6 +319,54 @@ deploy-dev ./svc:
 - Array metadata values are passed as JSON strings.
 - Without any job a `noop` job is rendered, as GitLab rejects empty
   pipelines. Without a `noop` template it runs in its own `noop` stage.
+
+### GitHub Actions matrices
+
+`render github [--job NAME].. [PLAN]` turns a plan into one matrix per job,
+printed as a single JSON line, using the same variables as `render gitlab`:
+
+```json
+{"cd":{"include":[]},"ci":{"include":[{"AGENTS_CI":"lg","SERVICE_PATH":"./svc"}]}}
+```
+
+```yaml
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: |
+          monoplan plan --base origin/${{ github.base_ref }} > plan.json
+          echo "matrix=$(monoplan render github plan.json)" >> "$GITHUB_OUTPUT"
+  ci:
+    needs: plan
+    # GitHub rejects empty matrices
+    if: fromJSON(needs.plan.outputs.matrix).ci.include[0] != null
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix).ci }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: make -C "${{ matrix.SERVICE_PATH }}" test
+  gate:
+    needs: [plan, ci]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+```
+
+- Every selected job is present, without services as `{"include": []}`.
+- More than 256 services per job fail, as that is the GitHub matrix limit.
+- Matrix job names vary per plan, so require a single gate job as status
+  check. It must run `always()`: a skipped required job counts as passed.
+- Chain multiple steps per service (e.g. publish, then deploy) by calling a
+  reusable workflow from the matrix job.
 
 
 ## Building
