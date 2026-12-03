@@ -357,14 +357,21 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
+      - env:
+          RESULTS: ${{ needs.plan.result }} ${{ needs.ci.result }}
+        run: case "$RESULTS" in *failure*|*cancelled*) exit 1;; esac
 ```
 
 - Every selected job is present, without services as `{"include": []}`.
 - More than 256 services per job fail, as that is the GitHub matrix limit.
 - Matrix job names vary per plan, so require a single gate job as status
   check. It must run `always()`: a skipped required job counts as passed.
+- List the results of `needs` explicitly; `needs.*.result` is not supported
+  by every runner (e.g. Gitea).
+- Persist the `--write-state` file in a job with
+  `if: ${{ !cancelled() && needs.gate.result == 'success' }}`. Without a
+  status function it is skipped as soon as any upstream job was skipped, e.g.
+  an empty matrix.
 - Chain multiple steps per service (e.g. publish, then deploy) by calling a
   reusable workflow from the matrix job.
 
