@@ -1,0 +1,147 @@
+# monoplan on GitHub Actions
+
+Example setup with CI on every pull request into the default branch and CD on
+every merge, using one matrix per monoplan job and delta plans. `monoplan` is
+expected on the `PATH` of the runner, e.g. from the release archive.
+
+## .monoplan.yaml
+
+```yaml
+jobs:
+  ci:
+  cd:
+    any_of: ["make -n publish 2>/dev/null"]
+```
+
+## .github/workflows/monoplan.yml
+
+```yaml
+name: monoplan
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      state: ${{ steps.plan.outputs.state }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # PR head instead of GitHub's synthetic merge commit
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: monoplan-${{ github.head_ref }}-${{ github.run_id }}
+          restore-keys: monoplan-${{ github.head_ref }}-
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            monoplan plan --base "origin/$BASE_REF" --state state.json --write-state next.json > plan.json
+            echo "state=$(cat next.json)" >> "$GITHUB_OUTPUT"
+          elif [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
+            monoplan plan --all > plan.json
+          else
+            monoplan plan --base "$BEFORE" > plan.json
+          fi
+          echo "matrix=$(monoplan render github plan.json)" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: plan
+    # GitHub rejects empty matrices
+    if: github.event_name == 'pull_request' && fromJSON(needs.plan.outputs.matrix).ci.include[0] != null
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix).ci }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: make -C "${{ matrix.SERVICE_PATH }}" test
+
+  cd:
+    needs: plan
+    if: github.event_name == 'push' && fromJSON(needs.plan.outputs.matrix).cd.include[0] != null
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix).cd }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      service: ${{ matrix.SERVICE_PATH }}
+
+  # the required status check
+  gate:
+    needs: [plan, ci]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ needs.plan.result }} ${{ needs.ci.result }}
+        run: case "$RESULTS" in *failure*|*cancelled*) exit 1;; esac
+
+  save-state:
+    needs: [plan, gate]
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          STATE: ${{ needs.plan.outputs.state }}
+        run: printf '%s' "$STATE" > state.json
+      - uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: monoplan-${{ github.head_ref }}-${{ github.run_id }}
+```
+
+## .github/workflows/deploy.yml
+
+Chains the steps per service.
+
+```yaml
+name: deploy
+on:
+  workflow_call:
+    inputs:
+      service:
+        type: string
+        required: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -C "${{ inputs.service }}" publish
+  deploy-dev:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -C "${{ inputs.service }}" deploy ENV=dev
+```
+
+## Notes
+
+- Make `monoplan / gate (pull_request)` the only required status check; the
+  matrix job names vary per plan. CD relies on it, nothing is tested on push.
+- Enable "require branches to be up to date": a branch not rebased onto its
+  base gets an empty plan, so `gate` passes without testing anything.
+- Push runs are limited to the default branch: after a force-push
+  `github.event.before` is no ancestor of the new head and the plan is empty.
+- Cache keys are immutable, hence the run ID in the key and the prefix in
+  `restore-keys`.
+- Delta plans pay off with "require branches to be up to date" and squash or
+  rebase merges: every merge requires an update of the branch, which only
+  revalidates services affected by both the branch and the base changes since
+  its last green run.
+- Matrix values are strings; nested metadata is flattened as with
+  `render gitlab`, e.g. `matrix.AGENTS_SIZE`.

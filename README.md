@@ -320,6 +320,9 @@ deploy-dev ./svc:
 - Without any job a `noop` job is rendered, as GitLab rejects empty
   pipelines. Without a `noop` template it runs in its own `noop` stage.
 
+See [docs/monoplan-gitlab.md](docs/monoplan-gitlab.md) for a complete
+pipeline including delta plans.
+
 ### GitHub Actions matrices
 
 `render github [--job NAME].. [PLAN]` turns a plan into one matrix per job,
@@ -330,36 +333,15 @@ printed as a single JSON line, using the same variables as `render gitlab`:
 ```
 
 ```yaml
-jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - id: plan
-        run: |
-          monoplan plan --base origin/${{ github.base_ref }} > plan.json
-          echo "matrix=$(monoplan render github plan.json)" >> "$GITHUB_OUTPUT"
-  ci:
-    needs: plan
-    # GitHub rejects empty matrices
-    if: fromJSON(needs.plan.outputs.matrix).ci.include[0] != null
-    strategy:
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix).ci }}
-    runs-on: ubuntu-latest
-    steps:
-      - run: make -C "${{ matrix.SERVICE_PATH }}" test
-  gate:
-    needs: [plan, ci]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - env:
-          RESULTS: ${{ needs.plan.result }} ${{ needs.ci.result }}
-        run: case "$RESULTS" in *failure*|*cancelled*) exit 1;; esac
+# plan job: echo "matrix=$(monoplan render github plan.json)" >> "$GITHUB_OUTPUT"
+ci:
+  needs: plan
+  # GitHub rejects empty matrices
+  if: fromJSON(needs.plan.outputs.matrix).ci.include[0] != null
+  strategy:
+    matrix: ${{ fromJSON(needs.plan.outputs.matrix).ci }}
+  steps:
+    - run: make -C "${{ matrix.SERVICE_PATH }}" test
 ```
 
 - Every selected job is present, without services as `{"include": []}`.
@@ -374,6 +356,9 @@ jobs:
   an empty matrix.
 - Chain multiple steps per service (e.g. publish, then deploy) by calling a
   reusable workflow from the matrix job.
+
+See [docs/monoplan-github.md](docs/monoplan-github.md) for a complete
+workflow including delta plans.
 
 
 ## Building
