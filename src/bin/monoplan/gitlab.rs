@@ -1,19 +1,16 @@
 use anyhow::{Result, bail};
-use serde_json::Value;
 use yaml_rust2::yaml::Hash;
 use yaml_rust2::{Yaml, YamlEmitter};
 
 use crate::config::PlanConfig;
-use crate::plan::{Plan, PlannedService};
+use crate::plan::Plan;
+use crate::render;
 
 const NOOP: &str = "noop";
 
 // `jobs` restricts the rendered jobs, all if empty
 pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<String> {
-    let known = |job: &String| config.jobs.iter().any(|known| &known.name == job);
-    if let Some(unknown) = jobs.iter().find(|job| !known(job)) {
-        bail!("unknown job '{unknown}'");
-    }
+    render::check_selected(config, jobs)?;
 
     let gitlab = &config.gitlab;
     let mut pipeline = Hash::new();
@@ -26,16 +23,14 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
 
     let mut rendered = false;
     for service in &plan.services {
-        let variables = variables(service)?;
+        let variables = Yaml::Hash(
+            render::variables(service)?
+                .into_iter()
+                .map(|(name, value)| (Yaml::String(name), Yaml::String(value)))
+                .collect(),
+        );
 
-        for job in &service.jobs {
-            if !known(job) {
-                bail!("{}: job '{job}' is not configured", service.path);
-            }
-            if !jobs.is_empty() && !jobs.contains(job) {
-                continue;
-            }
-
+        for job in render::service_jobs(service, config, jobs)? {
             let default_template = [format!(".{job}")];
             let templates = gitlab
                 .jobs
@@ -93,54 +88,6 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
     YamlEmitter::new(&mut output).dump(&Yaml::Hash(pipeline))?;
     output.push('\n');
     Ok(output)
-}
-
-fn variables(service: &PlannedService) -> Result<Yaml> {
-    let mut variables = Hash::new();
-    variables.insert(text("SERVICE_PATH"), text(&service.path));
-
-    for (key, value) in &service.metadata {
-        flatten(&mut variables, variable_name(key), value, service)?;
-    }
-
-    Ok(Yaml::Hash(variables))
-}
-
-fn flatten(
-    variables: &mut Hash,
-    name: String,
-    value: &Value,
-    service: &PlannedService,
-) -> Result<()> {
-    let value = match value {
-        Value::Object(entries) => {
-            for (key, value) in entries {
-                let name = format!("{name}_{}", variable_name(key));
-                flatten(variables, name, value, service)?;
-            }
-            return Ok(());
-        }
-        Value::String(value) => value.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
-    };
-
-    if variables.insert(text(&name), text(&value)).is_some() {
-        bail!("{}: variable {name} is defined twice", service.path);
-    }
-    Ok(())
-}
-
-fn variable_name(key: &str) -> String {
-    key.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 fn text(value: &str) -> Yaml {

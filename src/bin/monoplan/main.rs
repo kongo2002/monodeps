@@ -19,6 +19,7 @@ mod exec;
 mod git;
 mod gitlab;
 mod plan;
+mod render;
 mod verify;
 
 #[derive(Debug, PartialEq)]
