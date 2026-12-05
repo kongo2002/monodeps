@@ -66,15 +66,14 @@ plan:
     - |
       if [ "$CI_PIPELINE_SOURCE" = merge_request_event ]; then
         git fetch origin "$CI_DEFAULT_BRANCH"
-        monoplan verify
         monoplan plan --base "origin/$CI_DEFAULT_BRANCH" \
           --state .monoplan/state.json --write-state state.json > plan.json
         monoplan render gitlab --job ci plan.json > ci.yml
       else
-        if [ "$CI_COMMIT_BEFORE_SHA" = 0000000000000000000000000000000000000000 ]; then
-          monoplan plan --all > plan.json
-        else
+        if git merge-base --is-ancestor "$CI_COMMIT_BEFORE_SHA" HEAD 2>/dev/null; then
           monoplan plan --base "$CI_COMMIT_BEFORE_SHA" > plan.json
+        else
+          monoplan plan --all > plan.json
         fi
         monoplan render gitlab --job cd plan.json > cd.yml
       fi
@@ -116,12 +115,19 @@ save-state:
 
 ## Notes
 
-- `monoplan verify` runs every probe and metadata command of all services, so
-  a broken configuration fails the merge request instead of a later CD run.
+- `plan` fails if any probe or metadata command fails for an affected
+  service. To plan every service on changes to `.monoplan.yaml` or shared
+  probe scripts, list them in `global_dependencies` of `.monodeps.yaml`.
+  `monoplan verify` checks all services locally.
 - CD relies on the merge request pipeline having passed; enable "pipelines
   must succeed" so nothing reaches the default branch untested.
-- `CI_COMMIT_BEFORE_SHA` is all zeros on the very first push of the default
-  branch, hence `plan --all`.
+- Use the "fast-forward merge" method: the target branch only fast-forwards,
+  so a merge after it moved is rejected. Methods that create a new commit on
+  the current target can land a branch tested against an older base when
+  merging concurrently; merge trains close that gap.
+- `CI_COMMIT_BEFORE_SHA` is all zeros on the first push of the default branch
+  and unreachable after a force-push, hence `plan --all` unless it is an
+  ancestor of the new head.
 - Delta plans pay off with fast-forward or squash merges and "pipelines must
   succeed": every merge requires a rebase, which only revalidates services
   affected by both the branch and the base changes since its last green run.

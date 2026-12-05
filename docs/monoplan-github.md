@@ -48,13 +48,12 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if [ -n "$BASE_REF" ]; then
-            monoplan verify
             monoplan plan --base "origin/$BASE_REF" --state state.json --write-state next.json > plan.json
             echo "state=$(cat next.json)" >> "$GITHUB_OUTPUT"
-          elif [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
-            monoplan plan --all > plan.json
-          else
+          elif git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null; then
             monoplan plan --base "$BEFORE" > plan.json
+          else
+            monoplan plan --all > plan.json
           fi
           echo "matrix=$(monoplan render github plan.json)" >> "$GITHUB_OUTPUT"
 
@@ -134,14 +133,22 @@ jobs:
 
 ## Notes
 
-- `monoplan verify` runs every probe and metadata command of all services, so
-  a broken configuration fails the pull request instead of a later CD run.
+- `plan` fails if any probe or metadata command fails for an affected
+  service. To plan every service on changes to `.monoplan.yaml` or shared
+  probe scripts, list them in `global_dependencies` of `.monodeps.yaml`.
+  `monoplan verify` checks all services locally.
 - Make `monoplan / gate (pull_request)` the only required status check; the
   matrix job names vary per plan. CD relies on it, nothing is tested on push.
 - Enable "require branches to be up to date": a branch not rebased onto its
   base gets an empty plan, so `gate` passes without testing anything.
-- Push runs are limited to the default branch: after a force-push
-  `github.event.before` is no ancestor of the new head and the plan is empty.
+- "Require branches to be up to date" is checked before merging. Squash and
+  rebase merges create a new commit on the base as it is at that moment, so
+  concurrent merges can land a branch tested against an older base. GitHub
+  has no fast-forward-only merge that would reject this; a merge queue closes
+  that gap.
+- `github.event.before` is all zeros on the first push of a branch and
+  unreachable after a force-push, hence `plan --all` unless it is an ancestor
+  of the new head.
 - Cache keys are immutable, hence the run ID in the key and the prefix in
   `restore-keys`.
 - Delta plans pay off with "require branches to be up to date" and squash or
