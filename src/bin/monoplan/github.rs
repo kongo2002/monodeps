@@ -19,7 +19,7 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
         .collect();
 
     for service in &plan.services {
-        let variables: Map<String, Value> = render::variables(service)?
+        let variables: Map<String, Value> = render::variables(service, config)?
             .into_iter()
             .map(|(name, value)| (name, Value::String(value)))
             .collect();
@@ -93,14 +93,26 @@ mod tests {
             {"path": "./a", "jobs": ["ci", "cd"], "metadata": {"agents": {"ci": "lg", "max-size": 2}}},
             {"path": "./b", "jobs": ["ci"], "metadata": {}},
         ]))?;
-        let a = json!({"SERVICE_PATH": "./a", "AGENTS_CI": "lg", "AGENTS_MAX_SIZE": "2"});
+        let a = json!({
+            "SERVICE_PATH": "./a",
+            "MONOPLAN_JOB_CI": "true",
+            "MONOPLAN_JOB_CD": "true",
+            "AGENTS_CI": "lg",
+            "AGENTS_MAX_SIZE": "2",
+        });
+        let b =
+            json!({"SERVICE_PATH": "./b", "MONOPLAN_JOB_CI": "true", "MONOPLAN_JOB_CD": "false"});
 
         assert_eq!(
             json!({
-                "ci": {"include": [a, {"SERVICE_PATH": "./b"}]},
+                "ci": {"include": [a, b]},
                 "cd": {"include": [a]},
             }),
             rendered(&full, &[])?
+        );
+        assert_eq!(
+            json!({"ci": {"include": [a, b]}}),
+            rendered(&full, &["ci"])?
         );
         assert_eq!(
             json!({"cd": {"include": []}}),

@@ -24,7 +24,7 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
     let mut rendered = false;
     for service in &plan.services {
         let variables = Yaml::Hash(
-            render::variables(service)?
+            render::variables(service, config)?
                 .into_iter()
                 .map(|(name, value)| (Yaml::String(name), Yaml::String(value)))
                 .collect(),
@@ -166,17 +166,17 @@ include:
   - local: .gitlab/monoplan.yml
 ci ./a:
   extends: .ci
-  variables: {SERVICE_PATH: ./a, AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
+  variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
 publish ./a:
   extends: .publish
-  variables: {SERVICE_PATH: ./a, AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
+  variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
 deploy-dev ./a:
   extends: .deploy-dev
   needs: [publish ./a]
-  variables: {SERVICE_PATH: ./a, AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
+  variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
 ci ./b:
   extends: .ci
-  variables: {SERVICE_PATH: ./b}
+  variables: {SERVICE_PATH: ./b, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "false"}
 "#,
             &render(&full, &config, &[])?,
         )?;

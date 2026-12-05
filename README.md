@@ -307,7 +307,9 @@ publish ./svc:
   extends: .publish
   variables:
     SERVICE_PATH: ./svc
-    AGENTS_CI: lg       # metadata, flattened and upper-cased
+    MONOPLAN_JOB_CI: "true"   # per configured job, regardless of --job
+    MONOPLAN_JOB_CD: "true"
+    AGENTS_CI: lg             # metadata, flattened and upper-cased
 deploy-dev ./svc:
   extends: .deploy-dev
   needs: [publish ./svc]
@@ -315,6 +317,8 @@ deploy-dev ./svc:
 ```
 
 - Templates can use the variables, e.g. `tags: [$AGENTS_CI]`.
+- `MONOPLAN_JOB_<NAME>` tells whether a job is planned for the service, even
+  when it is not rendered via `--job`, e.g. to gate steps in `ci` on `deploy`.
 - In merge request pipelines, child jobs without `rules` are dropped, so the
   templates need some, e.g. `rules: [{if: $CI_PIPELINE_SOURCE == "parent_pipeline"}]`.
 - Array metadata values are passed as JSON strings.
@@ -330,7 +334,7 @@ pipeline including delta plans.
 printed as a single JSON line, using the same variables as `render gitlab`:
 
 ```json
-{"cd":{"include":[]},"ci":{"include":[{"AGENTS_CI":"lg","SERVICE_PATH":"./svc"}]}}
+{"cd":{"include":[]},"ci":{"include":[{"AGENTS_CI":"lg","MONOPLAN_JOB_CD":"false","MONOPLAN_JOB_CI":"true","SERVICE_PATH":"./svc"}]}}
 ```
 
 ```yaml

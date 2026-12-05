@@ -32,9 +32,17 @@ fn is_configured(config: &PlanConfig, job: &str) -> bool {
     config.jobs.iter().any(|known| known.name == job)
 }
 
-// `SERVICE_PATH` plus the metadata, flattened and upper-cased
-pub fn variables(service: &PlannedService) -> Result<Vec<(String, String)>> {
+// `SERVICE_PATH`, `MONOPLAN_JOB_<NAME>` per configured job (regardless of
+// `--job`, to gate steps on unrendered jobs) plus the metadata, flattened and
+// upper-cased
+pub fn variables(service: &PlannedService, config: &PlanConfig) -> Result<Vec<(String, String)>> {
     let mut variables = vec![("SERVICE_PATH".to_owned(), service.path.clone())];
+
+    for job in &config.jobs {
+        let name = format!("MONOPLAN_JOB_{}", variable_name(&job.name));
+        let planned = service.jobs.contains(&job.name);
+        push(&mut variables, name, planned.to_string(), service)?;
+    }
 
     for (key, value) in &service.metadata {
         flatten(&mut variables, variable_name(key), value, service)?;
@@ -61,7 +69,15 @@ fn flatten(
         Value::Null => String::new(),
         other => other.to_string(),
     };
+    push(variables, name, value, service)
+}
 
+fn push(
+    variables: &mut Vec<(String, String)>,
+    name: String,
+    value: String,
+    service: &PlannedService,
+) -> Result<()> {
     if variables.iter().any(|(existing, _)| existing == &name) {
         bail!("{}: variable {name} is defined twice", service.path);
     }
