@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use globset::{GlobBuilder, GlobMatcher};
 use path_clean::PathClean;
 use regex::Regex;
@@ -44,14 +44,17 @@ impl Config {
 
         let auto_disc = &yaml["auto_discovery"];
 
-        let empty = Vec::new();
-        let glob_deps = &yaml["global_dependencies"];
-        let global_dependencies = glob_deps
-            .as_vec()
-            .unwrap_or(&empty)
-            .iter()
-            .flat_map(|elem| parse_dependency(elem, path, &root.canonicalized, &root.canonicalized))
-            .collect();
+        let global_dependencies = match &yaml["global_dependencies"] {
+            Yaml::BadValue | Yaml::Null => Vec::new(),
+            Yaml::Array(deps) => deps
+                .iter()
+                .map(|elem| {
+                    parse_dependency(elem, &root.canonicalized, &root.canonicalized)
+                        .with_context(|| format!("{path}: invalid global dependency"))
+                })
+                .collect::<Result<_>>()?,
+            _ => bail!("{path}: global_dependencies must be a list"),
+        };
 
         let go_disc = &auto_disc["go"];
         let go_package_prefixes = yaml_str_list(&go_disc["package_prefixes"]);
@@ -393,7 +396,14 @@ impl Depsfile {
             .as_vec()
             .unwrap_or(&empty)
             .iter()
-            .flat_map(|elem| parse_dependency(elem, &file, dir, &root_dir))
+            .filter_map(|elem| {
+                parse_dependency(elem, dir, &root_dir)
+                    .inspect_err(|err| {
+                        let path = file.as_ref().display();
+                        log::warn!("{path}: invalid dependency: {err}");
+                    })
+                    .ok()
+            })
             .collect();
 
         let known_keys = ["languages", "dependencies"];
@@ -422,18 +432,12 @@ impl Depsfile {
     }
 }
 
-fn parse_dependency<P, D, R>(
-    yaml: &Yaml,
-    path: P,
-    current_dir: D,
-    root_dir: R,
-) -> Result<DepPattern>
+fn parse_dependency<D, R>(yaml: &Yaml, current_dir: D, root_dir: R) -> Result<DepPattern>
 where
-    P: AsRef<Path>,
     D: AsRef<Path>,
     R: AsRef<Path>,
 {
-    let pattern = if let Some(str) = yaml.as_str() {
+    if let Some(str) = yaml.as_str() {
         if str.starts_with("/") {
             DepPattern::new(format!(".{str}"), root_dir)
         } else {
@@ -443,13 +447,7 @@ where
         DepPattern::regex(str, current_dir)
     } else {
         Err(anyhow!("expecting string or 'regex' property"))
-    };
-
-    if let Err(err) = &pattern {
-        log::warn!("{}: invalid dependency: {}", path.as_ref().display(), err);
     }
-
-    pattern
 }
 
 fn parse_languages<P>(value: &Yaml, file: P) -> Vec<Language>
@@ -525,6 +523,26 @@ mod tests {
         let root = PathInfo::new(dir.path(), "")?;
 
         assert!(Config::load_optional(&dir.path().join(".monodeps.yaml"), &root).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn load_config_invalid_global_dependencies() -> Result<()> {
+        let dir = tmp()?;
+        let root = PathInfo::new(dir.path(), "")?;
+        let path = dir.path().join("config.yaml");
+
+        for content in [
+            "global_dependencies:\n  - regex: '('\n",
+            "global_dependencies:\n  - {foo: bar}\n",
+            "global_dependencies: shared\n",
+        ] {
+            create_file(dir.path(), "config.yaml", content)?;
+            assert!(
+                Config::new(path.to_str().unwrap(), &root).is_err(),
+                "{content}"
+            );
+        }
         Ok(())
     }
 
