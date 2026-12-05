@@ -42,7 +42,7 @@ fn main() {
 /// based on patterns or regular expressions).
 fn graph(opts: Opts) {
     if let Err(err) = graph::calculate(&opts.context) {
-        eprintln!("failed to calculate service dependency graph: {err}");
+        eprintln!("failed to calculate service dependency graph: {err:#}");
         std::process::exit(1);
     }
 }
@@ -67,7 +67,7 @@ where
     match result {
         Ok(svs) => output(svs, &opts),
         Err(err) => {
-            eprintln!("failed to resolve dependencies: {err}");
+            eprintln!("failed to resolve dependencies: {err:#}");
             std::process::exit(1)
         }
     }
@@ -79,7 +79,7 @@ where
 /// the services it depends on directly or transitively.
 fn validate(service_path: &str, opts: Opts) {
     if let Err(err) = write_validation(std::io::stdout(), service_path, &opts) {
-        eprintln!("failed to validate service dependencies: {err}");
+        eprintln!("failed to validate service dependencies: {err:#}");
         std::process::exit(1);
     }
 }
@@ -263,7 +263,7 @@ fn bail_out<T>(result: Result<T>) -> T {
     match result {
         Ok(inner) => inner,
         Err(err) => {
-            eprintln!("{}", err);
+            eprintln!("{err:#}");
             std::process::exit(1);
         }
     }
