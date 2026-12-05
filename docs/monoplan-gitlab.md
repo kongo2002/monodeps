@@ -12,7 +12,7 @@ jobs:
   ci:
   cd:
     # a service without the target must not fail the probe
-    any_of: ['if grep -q "^publish:" Makefile; then make -n publish; fi']
+    any_of: ['if grep -qs "^publish:" Makefile; then make -sn publish; fi']
 render:
   gitlab:
     include: .gitlab/monoplan.yml

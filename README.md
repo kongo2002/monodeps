@@ -219,7 +219,7 @@ monoplan plan --base origin/main > plan.json
 
 ```yaml
 # additional service roots besides `Depsfile` [justfile, makefile]
-roots: [justfile]
+roots: [makefile]
 
 # probe output lines matching any of these regexes are ignored
 ignore: ["^echo", "^#"]
@@ -230,10 +230,11 @@ jobs:
   # otherwise any probe printing a non-ignored line (stdout or stderr) does;
   # a service without the recipe must not fail the probe
   cd:
-    any_of: ['r=$(just --summary) || exit; case " $r " in *" publish "*) just -n publish;; esac']
+    any_of: ['if grep -qs "^deploy:" Makefile; then make -sn deploy; fi']
 
 # command output is parsed as JSON and added to each planned service
 metadata:
+  # e.g. can be used to pass service specific agent/runner parameters
   agents: just ci-config
 
 # limits for delta plans (optional, these are the defaults)
@@ -318,7 +319,7 @@ deploy-dev ./svc:
 
 - Templates can use the variables, e.g. `tags: [$AGENTS_CI]`.
 - `MONOPLAN_JOB_<NAME>` tells whether a job is planned for the service, even
-  when it is not rendered via `--job`, e.g. to gate steps in `ci` on `deploy`.
+  when it is not rendered via `--job`, e.g. to gate steps in `ci` on `cd`.
 - In merge request pipelines, child jobs without `rules` are dropped, so the
   templates need some, e.g. `rules: [{if: $CI_PIPELINE_SOURCE == "parent_pipeline"}]`.
 - Array metadata values are passed as JSON strings.
@@ -331,7 +332,8 @@ pipeline including delta plans.
 ### GitHub Actions matrices
 
 `render github [--job NAME].. [PLAN]` turns a plan into one matrix per job,
-printed as a single JSON line, using the same variables as `render gitlab`:
+printed as a single JSON line, using the same variables as `render gitlab`.
+Gitea Actions is compatible; follow this section and the linked workflow.
 
 ```json
 {"cd":{"include":[]},"ci":{"include":[{"AGENTS_CI":"lg","MONOPLAN_JOB_CD":"false","MONOPLAN_JOB_CI":"true","SERVICE_PATH":"./svc"}]}}
@@ -340,6 +342,7 @@ printed as a single JSON line, using the same variables as `render gitlab`:
 ```yaml
 # plan job: echo "matrix=$(monoplan render github plan.json)" >> "$GITHUB_OUTPUT"
 ci:
+  name: ci (${{ matrix.SERVICE_PATH }})
   needs: plan
   # GitHub rejects empty matrices
   if: fromJSON(needs.plan.outputs.matrix).ci.include[0] != null
@@ -347,9 +350,14 @@ ci:
     matrix: ${{ fromJSON(needs.plan.outputs.matrix).ci }}
   steps:
     - run: make -C "${{ matrix.SERVICE_PATH }}" test
+    # values are strings
+    - if: matrix.MONOPLAN_JOB_CD == 'true'
+      run: make -C "${{ matrix.SERVICE_PATH }}" image
 ```
 
 - Every selected job is present, without services as `{"include": []}`.
+- `MONOPLAN_JOB_<NAME>` skips steps based on the probes of another job; a
+  probe-only job does not need a matrix of its own.
 - More than 256 services per job fail, as that is the GitHub matrix limit.
 - Matrix job names vary per plan, so require a single gate job as status
   check. It must run `always()`: a skipped required job counts as passed.
