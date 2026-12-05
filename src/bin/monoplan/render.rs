@@ -39,7 +39,7 @@ pub fn variables(service: &PlannedService, config: &PlanConfig) -> Result<Vec<(S
     let mut variables = vec![("SERVICE_PATH".to_owned(), service.path.clone())];
 
     for job in &config.jobs {
-        let name = format!("MONOPLAN_JOB_{}", variable_name(&job.name));
+        let name = job_variable(&job.name);
         let planned = service.jobs.contains(&job.name);
         push(&mut variables, name, planned.to_string(), service)?;
     }
@@ -83,6 +83,10 @@ fn push(
     }
     variables.push((name, value));
     Ok(())
+}
+
+pub fn job_variable(job: &str) -> String {
+    format!("MONOPLAN_JOB_{}", variable_name(job))
 }
 
 fn variable_name(key: &str) -> String {

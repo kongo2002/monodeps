@@ -8,6 +8,8 @@ use regex::Regex;
 use yaml_rust2::Yaml;
 use yaml_rust2::yaml::Hash;
 
+use crate::render;
+
 pub struct PlanConfig {
     pub roots: Vec<DepsfileType>,
     pub ignore: Vec<Regex>,
@@ -94,6 +96,19 @@ impl PlanConfig {
             .collect::<Result<_>>()?;
         if jobs.is_empty() {
             bail!("jobs: expected a mapping of at least one job");
+        }
+        for (index, job) in jobs.iter().enumerate() {
+            let variable = render::job_variable(&job.name);
+            if let Some(other) = jobs[..index]
+                .iter()
+                .find(|other| render::job_variable(&other.name) == variable)
+            {
+                bail!(
+                    "jobs: '{}' and '{}' both map to variable {variable}",
+                    other.name,
+                    job.name
+                );
+            }
         }
 
         let metadata = match &yaml["metadata"] {
@@ -339,6 +354,10 @@ render:
             ("ignore: ['(']\njobs: {ci: {}}", "ignore"),
             ("jobs: {}", "at least one job"),
             ("roots: []", "at least one job"),
+            (
+                "jobs: {a-b: {}, a_b: {}}",
+                "both map to variable MONOPLAN_JOB_A_B",
+            ),
             (
                 "jobs: {ci: {}}\nmetadata: {agents: [1]}",
                 "expected a command",
