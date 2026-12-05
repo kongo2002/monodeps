@@ -10,7 +10,8 @@ expected on the `PATH` of the runner, e.g. from the release archive.
 jobs:
   ci:
   cd:
-    any_of: ["make -n publish 2>/dev/null"]
+    # a service without the target must not fail the probe
+    any_of: ['if grep -q "^publish:" Makefile; then make -n publish; fi']
 ```
 
 ## .github/workflows/monoplan.yml
@@ -47,6 +48,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if [ -n "$BASE_REF" ]; then
+            monoplan verify
             monoplan plan --base "origin/$BASE_REF" --state state.json --write-state next.json > plan.json
             echo "state=$(cat next.json)" >> "$GITHUB_OUTPUT"
           elif [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
@@ -90,7 +92,8 @@ jobs:
 
   save-state:
     needs: [plan, gate]
-    if: ${{ !cancelled() && needs.gate.result == 'success' }}
+    # no state if the branch is not rebased
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.plan.outputs.state != '' }}
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -131,6 +134,8 @@ jobs:
 
 ## Notes
 
+- `monoplan verify` runs every probe and metadata command of all services, so
+  a broken configuration fails the pull request instead of a later CD run.
 - Make `monoplan / gate (pull_request)` the only required status check; the
   matrix job names vary per plan. CD relies on it, nothing is tested on push.
 - Enable "require branches to be up to date": a branch not rebased onto its

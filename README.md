@@ -227,9 +227,10 @@ ignore: ["^echo", "^#"]
 jobs:
   # without probes every affected service gets the job
   ci:
-  # otherwise any probe printing a non-ignored line (stdout or stderr) does
+  # otherwise any probe printing a non-ignored line (stdout or stderr) does;
+  # a service without the recipe must not fail the probe
   cd:
-    any_of: ["just -n publish", "just -n deploy"]
+    any_of: ['r=$(just --summary) || exit; case " $r " in *" publish "*) just -n publish;; esac']
 
 # command output is parsed as JSON and added to each planned service
 metadata:

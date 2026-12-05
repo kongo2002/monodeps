@@ -11,7 +11,8 @@ archive.
 jobs:
   ci:
   cd:
-    any_of: ["make -n publish 2>/dev/null"]
+    # a service without the target must not fail the probe
+    any_of: ['if grep -q "^publish:" Makefile; then make -n publish; fi']
 render:
   gitlab:
     include: .gitlab/monoplan.yml
@@ -65,6 +66,7 @@ plan:
     - |
       if [ "$CI_PIPELINE_SOURCE" = merge_request_event ]; then
         git fetch origin "$CI_DEFAULT_BRANCH"
+        monoplan verify
         monoplan plan --base "origin/$CI_DEFAULT_BRANCH" \
           --state .monoplan/state.json --write-state state.json > plan.json
         monoplan render gitlab --job ci plan.json > ci.yml
@@ -108,11 +110,14 @@ save-state:
     paths: [.monoplan/]
     policy: pull-push
   script:
-    - mkdir -p .monoplan && cp state.json .monoplan/state.json
+    # no state if the branch is not rebased
+    - if [ -f state.json ]; then mkdir -p .monoplan && cp state.json .monoplan/; fi
 ```
 
 ## Notes
 
+- `monoplan verify` runs every probe and metadata command of all services, so
+  a broken configuration fails the merge request instead of a later CD run.
 - CD relies on the merge request pipeline having passed; enable "pipelines
   must succeed" so nothing reaches the default branch untested.
 - `CI_COMMIT_BEFORE_SHA` is all zeros on the very first push of the default
