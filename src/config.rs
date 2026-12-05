@@ -78,6 +78,14 @@ impl Config {
         })
     }
 
+    pub fn load_optional(path: &Path, root: &PathInfo) -> Result<Config> {
+        if !path.exists() {
+            return Ok(Config::default());
+        }
+
+        Config::new(&path.to_string_lossy(), root)
+    }
+
     pub fn auto_discovery_enabled(&self, language: &Language) -> bool {
         match language {
             Language::Golang => !self.auto_discovery.go.package_prefixes.is_empty(),
@@ -497,6 +505,27 @@ mod tests {
 
     fn tmp() -> Result<TempDir> {
         Ok(tempfile::Builder::default().prefix("mdtest").tempdir()?)
+    }
+
+    #[test]
+    fn load_optional_config_missing() -> Result<()> {
+        let dir = tmp()?;
+        let root = PathInfo::new(dir.path(), "")?;
+
+        let config = Config::load_optional(&dir.path().join(".monodeps.yaml"), &root)?;
+
+        assert!(config.global_dependencies.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn load_optional_config_invalid() -> Result<()> {
+        let dir = tmp()?;
+        create_file(dir.path(), ".monodeps.yaml", "global_dependencies: [\n")?;
+        let root = PathInfo::new(dir.path(), "")?;
+
+        assert!(Config::load_optional(&dir.path().join(".monodeps.yaml"), &root).is_err());
+        Ok(())
     }
 
     #[test]

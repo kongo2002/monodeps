@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::{Result, anyhow, bail};
 use getopts::Options;
 
@@ -92,10 +94,7 @@ impl Opts {
 
         let config = match config_path {
             Some(path) => Config::new(&path, &target)?,
-            None => {
-                // try default location in current directory
-                Config::new("./.monodeps.yaml", &target).unwrap_or_default()
-            }
+            None => Config::load_optional(Path::new("./.monodeps.yaml"), &target)?,
         };
 
         let mut supported_roots = vec![];

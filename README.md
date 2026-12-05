@@ -153,9 +153,9 @@ languages:
 
 The global configuration file, `.monodeps.yaml`, is by default expected in the
 current working directory, regardless of `--target`. Use `--config` to point to
-a different location. The file is optional but allows to configure a few
-additional aspects of monodeps. Paths in it are resolved from the target
-directory:
+a different location. The file is optional, an invalid one fails the run. It
+allows to configure a few additional aspects of monodeps. Paths in it are
+resolved from the target directory:
 
 ```yaml
 # You can specify a list of "global" dependencies that means a change to any of

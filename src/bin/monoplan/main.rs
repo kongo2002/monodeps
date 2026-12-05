@@ -116,12 +116,10 @@ fn run() -> Result<()> {
 }
 
 fn context(target: PathInfo, config: &PlanConfig) -> Result<Context> {
-    let monodeps_config = Path::new(&target.canonicalized).join(".monodeps.yaml");
-    let monodeps_config = if monodeps_config.exists() {
-        Config::new(&monodeps_config.to_string_lossy(), &target)?
-    } else {
-        Config::default()
-    };
+    let monodeps_config = Config::load_optional(
+        &Path::new(&target.canonicalized).join(".monodeps.yaml"),
+        &target,
+    )?;
 
     Ok(Context {
         target,
