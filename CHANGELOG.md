@@ -1,6 +1,24 @@
 # Changelog
 
 
+## 2.2.0 - 2026-12-06
+
+- feature: add `monoplan` binary for CI job planning, shipped in the release
+  archive alongside `monodeps`
+  - `monoplan plan` assigns jobs via probes and collects per-service
+    metadata
+  - "delta plans" via `--state`/`--write-state`, only replanning services
+    affected by branch and base changes
+  - `monoplan render gitlab/github` generates child pipeline YAML/GitHub/Gitea
+    action matrices
+  - `monoplan verify` checks all configured probe and metadata commands
+  - add GitLab and GitHub/Gitea example pipelines for `monoplan`
+- improvement: fail on an invalid `.monodeps.yaml` in the working directory
+  instead of silently ignoring it
+- improvement: include file path and error causes in error output
+- internal: split into library and binary crate
+
+
 ## 2.1.0 - 2026-11-30
 
 - feature: add basic [buf](https://buf.build/) support
