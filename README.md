@@ -213,6 +213,10 @@ monoplan plan --base origin/main > plan.json
  | `render github`   | render a plan as GitHub Actions matrices                      |
 
 - If `HEAD` is not rebased onto `REF` the plan is empty.
+- `--services GLOB,..` restricts the plan to the matching affected services,
+  e.g. `--services svc/foo,app/*` (relative to the target directory). A pattern
+  matching no service fails.
+- `--services` cannot be combined with `--state`/`--write-state`.
 - Unresolvable revisions fail; providing the git history is up to the caller.
 - `.monoplan.yaml` (`--config`) and `.monodeps.yaml` are read from the target
   directory.

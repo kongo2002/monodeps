@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use globset::{GlobBuilder, GlobMatcher};
 use monodeps::context::Context;
 use monodeps::dependency;
 use monodeps::service::Service;
@@ -67,15 +68,59 @@ impl Target {
     }
 }
 
+// matched against the service path relative to the target, e.g. `app/*`
+pub fn service_patterns(patterns: &[String]) -> Result<Vec<GlobMatcher>> {
+    patterns
+        .iter()
+        .map(|pattern| {
+            let trimmed = pattern.trim_start_matches("./").trim_end_matches('/');
+            let glob = GlobBuilder::new(&format!("./{trimmed}"))
+                .literal_separator(true)
+                .build()
+                .with_context(|| format!("invalid service pattern '{pattern}'"))?;
+            Ok(glob.compile_matcher())
+        })
+        .collect()
+}
+
+// `patterns` restricts the planned services, all if empty
 pub fn run(
     ctx: &Context,
     config: &PlanConfig,
     source: &Source,
+    patterns: &[GlobMatcher],
     delta: &Delta,
 ) -> Result<(Plan, Option<State>)> {
+    let services = Service::discover(ctx)?;
+    if let Some(unmatched) = patterns.iter().find(|pattern| {
+        !services
+            .iter()
+            .any(|svc| pattern.is_match(svc.path.relative_to(&ctx.target)))
+    }) {
+        bail!(
+            "service pattern '{}' matches no service",
+            unmatched.glob().glob()
+        );
+    }
+    let select = |affected: Vec<Service>| -> Vec<Service> {
+        affected
+            .into_iter()
+            .filter(|svc| {
+                let path = svc.path.relative_to(&ctx.target);
+                patterns.is_empty() || patterns.iter().any(|pattern| pattern.is_match(&path))
+            })
+            .collect()
+    };
+
     let Source::Base(rev) = source else {
-        let affected = Service::discover(ctx)?;
-        let plan = build(ctx, config, &affected, None, Mode::Full, "all services")?;
+        let plan = build(
+            ctx,
+            config,
+            &select(services),
+            None,
+            Mode::Full,
+            "all services",
+        )?;
         return Ok((plan, None));
     };
 
@@ -92,7 +137,6 @@ pub fn run(
     let patch_id = git::patch_id(dir, &base, &head)?;
     let decision = delta::decide(dir, delta, &config.delta, &base, &patch_id)?;
 
-    let services = Service::discover(ctx)?;
     let changed = git::changed_files(dir, &base, &head)?;
 
     let (mode, reason, affected, chain, full_build_at) = match decision {
@@ -128,7 +172,7 @@ pub fn run(
         }
     };
 
-    let plan = build(ctx, config, &affected, revs, mode, &reason)?;
+    let plan = build(ctx, config, &select(affected), revs, mode, &reason)?;
     let state = State {
         version: STATE_VERSION,
         base,
@@ -257,7 +301,7 @@ pub mod tests {
     use regex::Regex;
     use serde_json::json;
 
-    use super::{Mode, Plan, Source, run};
+    use super::{Mode, Plan, Source, run, service_patterns};
     use crate::config::{Job, Metadata, PlanConfig};
     use crate::delta::{Delta, State};
 
@@ -348,7 +392,7 @@ pub mod tests {
         };
         let delta = Delta::default();
 
-        let plan = run(&ctx, &config, &Source::Base(base.clone()), &delta)?.0;
+        let plan = run(&ctx, &config, &Source::Base(base.clone()), &[], &delta)?.0;
         let plan = serde_json::to_value(plan)?;
         assert_eq!(
             json!([
@@ -364,12 +408,19 @@ pub mod tests {
         let moved_base = commit_all(root, "change c")?;
         git(root, &["checkout", "-q", "feature"])?;
 
-        let (not_rebased, state) = run(&ctx, &config, &Source::Base(moved_base), &delta)?;
+        let (not_rebased, state) = run(&ctx, &config, &Source::Base(moved_base), &[], &delta)?;
         assert!(not_rebased.services.is_empty());
         assert!(state.is_none());
 
+        let patterns = service_patterns(&["./b/".to_owned(), "c".to_owned()])?;
+        let selected = run(&ctx, &config, &Source::All, &patterns, &delta)?.0;
+        let paths: Vec<_> = selected.services.iter().map(|svc| &svc.path).collect();
+        assert_eq!(vec!["./b", "./c"], paths);
+        let unmatched = service_patterns(&["a/*".to_owned()])?;
+        assert!(run(&ctx, &config, &Source::All, &unmatched, &delta).is_err());
+
         let missing = Source::Base("does-not-exist".to_owned());
-        assert!(run(&ctx, &config, &missing, &delta).is_err());
+        assert!(run(&ctx, &config, &missing, &[], &delta).is_err());
         Ok(())
     }
 
@@ -410,7 +461,7 @@ pub mod tests {
                 force_full,
                 now,
             };
-            let (plan, state) = run(&ctx, &config, &Source::Base("main".to_owned()), &delta)?;
+            let (plan, state) = run(&ctx, &config, &Source::Base("main".to_owned()), &[], &delta)?;
             Ok((plan, state.expect("state")))
         };
         let paths = |plan: &Plan| -> Vec<String> {
@@ -421,7 +472,13 @@ pub mod tests {
             now: 1000,
             ..Delta::default()
         };
-        let (full, state) = run(&ctx, &config, &Source::Base("main".to_owned()), &initial)?;
+        let (full, state) = run(
+            &ctx,
+            &config,
+            &Source::Base("main".to_owned()),
+            &[],
+            &initial,
+        )?;
         let state = state.expect("state");
         assert_eq!(Mode::Full, full.mode);
         assert_eq!(vec!["./a", "./b"], paths(&full));

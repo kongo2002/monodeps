@@ -25,7 +25,10 @@ mod verify;
 
 #[derive(Debug, PartialEq)]
 enum Command {
-    Plan(Source),
+    Plan {
+        source: Source,
+        services: Vec<String>,
+    },
     Verify(Vec<String>),
     // reads the plan from STDIN without a file
     Render {
@@ -70,7 +73,8 @@ fn run() -> Result<()> {
     let config = PlanConfig::load(&args.config)?;
 
     match args.command {
-        Command::Plan(source) => {
+        Command::Plan { source, services } => {
+            let patterns = plan::service_patterns(&services)?;
             let ctx = context(args.target, &config)?;
             let delta = Delta {
                 previous: args
@@ -82,7 +86,7 @@ fn run() -> Result<()> {
                 force_full: args.full,
                 now: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
             };
-            let (plan, state) = plan::run(&ctx, &config, &source, &delta)?;
+            let (plan, state) = plan::run(&ctx, &config, &source, &patterns, &delta)?;
 
             if let (Some(path), Some(state)) = (&args.write_state, state) {
                 state.write(path)?;
@@ -148,6 +152,12 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
     );
     opts.optopt("", "write-state", "write the state of this run", "FILE");
     opts.optflag("", "full", "force a full (non-delta) plan");
+    opts.optopt(
+        "",
+        "services",
+        "plan only services matching any of the comma-separated globs [default: all]",
+        "GLOB,..",
+    );
     opts.optmulti(
         "",
         "job",
@@ -174,17 +184,37 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
     let state = matches.opt_str("state").map(PathBuf::from);
     let write_state = matches.opt_str("write-state").map(PathBuf::from);
     let full = matches.opt_present("full");
+    let services = match matches.opt_str("services") {
+        Some(list) => {
+            let services: Vec<_> = list.split(',').map(str::trim).map(str::to_owned).collect();
+            if services.iter().any(String::is_empty) {
+                bail!("--services: empty service pattern in '{list}'");
+            }
+            services
+        }
+        None => Vec::new(),
+    };
     let jobs = matches.opt_strs("job");
+    let command = matches.free.first().map(String::as_str);
 
     if base.is_none() && (state.is_some() || write_state.is_some() || full) {
         bail!("--state, --write-state and --full require 'plan --base'");
     }
 
-    if !jobs.is_empty() && matches.free.first().is_none_or(|cmd| cmd != "render") {
+    if !jobs.is_empty() && command != Some("render") {
         bail!("--job is only supported for 'render'");
     }
 
-    let command = match matches.free.first().map(String::as_str) {
+    if !services.is_empty() && command != Some("plan") {
+        bail!("--services is only supported for 'plan'");
+    }
+
+    // a partial plan must not be recorded as green state for later delta plans
+    if !services.is_empty() && (state.is_some() || write_state.is_some()) {
+        bail!("--services cannot be combined with --state or --write-state");
+    }
+
+    let command = match command {
         Some("plan") => {
             if matches.free.len() > 1 {
                 bail!(
@@ -192,11 +222,12 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
                     matches.free[1..].join(" ")
                 );
             }
-            match (base, all) {
-                (Some(base), false) => Command::Plan(Source::Base(base)),
-                (None, true) => Command::Plan(Source::All),
+            let source = match (base, all) {
+                (Some(base), false) => Source::Base(base),
+                (None, true) => Source::All,
                 _ => bail!("'plan' requires exactly one of --base or --all"),
-            }
+            };
+            Command::Plan { source, services }
         }
         Some("verify") => {
             if base.is_some() || all {
@@ -252,7 +283,8 @@ based on the probe commands configured in .monoplan.yaml.
 Commands:
     plan            print the plan as JSON (requires --base or --all);
                     with --state, plan only services affected by both
-                    this branch and the base changes since that state
+                    this branch and the base changes since that state;
+                    --services restricts the planned services
     verify [PATH..] check that all configured commands succeed for the
                     services owning PATH (default: all services)
     render gitlab [PLAN]
@@ -282,7 +314,10 @@ mod tests {
     fn commands() -> Result<()> {
         let base = parse(&["plan", "--base", "origin/main"])?;
         assert_eq!(
-            Command::Plan(Source::Base("origin/main".to_owned())),
+            Command::Plan {
+                source: Source::Base("origin/main".to_owned()),
+                services: vec![],
+            },
             base.command
         );
         assert!(base.config.ends_with(".monoplan.yaml"));
@@ -303,8 +338,11 @@ mod tests {
         assert!(delta.full);
 
         assert_eq!(
-            Command::Plan(Source::All),
-            parse(&["plan", "--all"])?.command
+            Command::Plan {
+                source: Source::All,
+                services: vec!["svc/a".to_owned(), "app/*".to_owned()],
+            },
+            parse(&["plan", "--all", "--services", "svc/a, app/*"])?.command
         );
         assert_eq!(
             Command::Verify(vec!["a".to_owned(), "b".to_owned()]),
@@ -340,7 +378,7 @@ mod tests {
 
     #[test]
     fn invalid_commands() {
-        let cases: [&[&str]; 13] = [
+        let cases: [&[&str]; 16] = [
             &[],
             &["deploy"],
             &["plan"],
@@ -354,6 +392,9 @@ mod tests {
             &["render", "bitbucket"],
             &["render", "gitlab", "--all"],
             &["plan", "--all", "--job", "ci"],
+            &["render", "gitlab", "--services", "a"],
+            &["plan", "--all", "--services", "a,,b"],
+            &["plan", "--base", "x", "--services", "a", "--state", "s"],
         ];
 
         for args in cases {
