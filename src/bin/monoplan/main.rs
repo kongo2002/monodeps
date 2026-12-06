@@ -28,6 +28,7 @@ enum Command {
     Plan {
         source: Source,
         services: Vec<String>,
+        jobs: Vec<String>,
     },
     Verify(Vec<String>),
     // reads the plan from STDIN without a file
@@ -73,7 +74,12 @@ fn run() -> Result<()> {
     let config = PlanConfig::load(&args.config)?;
 
     match args.command {
-        Command::Plan { source, services } => {
+        Command::Plan {
+            source,
+            services,
+            jobs,
+        } => {
+            let config = config.select_jobs(&jobs)?;
             let patterns = plan::service_patterns(&services)?;
             let ctx = context(args.target, &config)?;
             let delta = Delta {
@@ -161,7 +167,7 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
     opts.optmulti(
         "",
         "job",
-        "render only the given job [default: all]",
+        "plan or render only the given job [default: all]",
         "NAME",
     );
     opts.optflag("", "version", "print version");
@@ -201,8 +207,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
         bail!("--state, --write-state and --full require 'plan --base'");
     }
 
-    if !jobs.is_empty() && command != Some("render") {
-        bail!("--job is only supported for 'render'");
+    if !jobs.is_empty() && !matches!(command, Some("plan" | "render")) {
+        bail!("--job is only supported for 'plan' and 'render'");
     }
 
     if !services.is_empty() && command != Some("plan") {
@@ -210,8 +216,8 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
     }
 
     // a partial plan must not be recorded as green state for later delta plans
-    if !services.is_empty() && (state.is_some() || write_state.is_some()) {
-        bail!("--services cannot be combined with --state or --write-state");
+    if (!services.is_empty() || !jobs.is_empty()) && (state.is_some() || write_state.is_some()) {
+        bail!("--services and --job cannot be combined with --state or --write-state");
     }
 
     let command = match command {
@@ -227,7 +233,11 @@ fn parse_args(args: Vec<String>) -> Result<Option<Args>> {
                 (None, true) => Source::All,
                 _ => bail!("'plan' requires exactly one of --base or --all"),
             };
-            Command::Plan { source, services }
+            Command::Plan {
+                source,
+                services,
+                jobs,
+            }
         }
         Some("verify") => {
             if base.is_some() || all {
@@ -284,7 +294,8 @@ Commands:
     plan            print the plan as JSON (requires --base or --all);
                     with --state, plan only services affected by both
                     this branch and the base changes since that state;
-                    --services restricts the planned services
+                    --services and --job restrict the planned services
+                    and jobs
     verify [PATH..] check that all configured commands succeed for the
                     services owning PATH (default: all services)
     render gitlab [PLAN]
@@ -317,6 +328,7 @@ mod tests {
             Command::Plan {
                 source: Source::Base("origin/main".to_owned()),
                 services: vec![],
+                jobs: vec![],
             },
             base.command
         );
@@ -341,8 +353,9 @@ mod tests {
             Command::Plan {
                 source: Source::All,
                 services: vec!["svc/a".to_owned(), "app/*".to_owned()],
+                jobs: vec!["ci".to_owned()],
             },
-            parse(&["plan", "--all", "--services", "svc/a, app/*"])?.command
+            parse(&["plan", "--all", "--services", "svc/a, app/*", "--job", "ci"])?.command
         );
         assert_eq!(
             Command::Verify(vec!["a".to_owned(), "b".to_owned()]),
@@ -378,7 +391,7 @@ mod tests {
 
     #[test]
     fn invalid_commands() {
-        let cases: [&[&str]; 16] = [
+        let cases: [&[&str]; 17] = [
             &[],
             &["deploy"],
             &["plan"],
@@ -391,10 +404,11 @@ mod tests {
             &["render"],
             &["render", "bitbucket"],
             &["render", "gitlab", "--all"],
-            &["plan", "--all", "--job", "ci"],
+            &["verify", "--job", "ci"],
             &["render", "gitlab", "--services", "a"],
             &["plan", "--all", "--services", "a,,b"],
             &["plan", "--base", "x", "--services", "a", "--state", "s"],
+            &["plan", "--base", "x", "--job", "ci", "--write-state", "s"],
         ];
 
         for args in cases {

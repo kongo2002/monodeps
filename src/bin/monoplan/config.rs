@@ -135,6 +135,20 @@ impl PlanConfig {
             jobs,
         })
     }
+
+    // restricts the configured jobs to `names`, all if empty
+    pub fn select_jobs(mut self, names: &[String]) -> Result<Self> {
+        if let Some(unknown) = names
+            .iter()
+            .find(|name| !self.jobs.iter().any(|job| &job.name == *name))
+        {
+            bail!("unknown job '{unknown}'");
+        }
+        if !names.is_empty() {
+            self.jobs.retain(|job| names.contains(&job.name));
+        }
+        Ok(self)
+    }
 }
 
 fn gitlab_config(render: &Yaml, jobs: &[Job]) -> Result<GitlabConfig> {
@@ -342,6 +356,23 @@ render:
         let defaults = parse("jobs: {ci: {}}")?.delta;
         assert_eq!(5, defaults.max_chain);
         assert_eq!(Duration::from_secs(24 * 60 * 60), defaults.max_age);
+        Ok(())
+    }
+
+    #[test]
+    fn select_jobs() -> Result<()> {
+        let names = |config: PlanConfig| -> Vec<String> {
+            config.jobs.into_iter().map(|job| job.name).collect()
+        };
+        let yaml = "jobs: {ci: {}, cd: {}, lint: {}}";
+
+        assert_eq!(
+            vec!["ci", "cd", "lint"],
+            names(parse(yaml)?.select_jobs(&[])?)
+        );
+        let selected = parse(yaml)?.select_jobs(&["lint".to_owned(), "ci".to_owned()])?;
+        assert_eq!(vec!["ci", "lint"], names(selected));
+        assert!(parse(yaml)?.select_jobs(&["deploy".to_owned()]).is_err());
         Ok(())
     }
 
