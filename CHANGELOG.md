@@ -1,6 +1,11 @@
 # Changelog
 
 
+## 2.2.1 - 2026-12-07
+
+- feature: add `monoplan` support for conditional templates in GitLab
+
+
 ## 2.2.0 - 2026-12-06
 
 - feature: add `monoplan` binary for CI job planning, shipped in the release
