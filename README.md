@@ -299,7 +299,10 @@ render:
     include: .gitlab/monoplan.yml   # local include with stages and templates
     noop: .noop                     # optional template for an empty pipeline
     jobs:                           # optional, default: <job> -> [.<job>]
-      cd: [.publish, .deploy-dev]   # chained via needs
+      cd:                           # chained via needs
+        - {template: .publish, if: publish}
+        - .deploy-dev
+      publish: []                   # probe-only job, not rendered
 ```
 
 ```console
@@ -322,6 +325,9 @@ deploy-dev ./svc:
   variables: ...
 ```
 
+- A template with `if: <job>` is skipped for services without that job
+  planned, e.g. frontends without a publish step. `needs` then points to the
+  previous rendered template, if any.
 - Templates can use the variables, e.g. `tags: [$AGENTS_CI]`.
 - `MONOPLAN_JOB_<NAME>` tells whether a job is planned for the service, even
   when it is not rendered via `--job`, e.g. to gate steps in `ci` on `cd`.

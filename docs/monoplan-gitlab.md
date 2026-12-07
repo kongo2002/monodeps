@@ -12,12 +12,18 @@ jobs:
   ci:
   cd:
     # a service without the target must not fail the probe
+    any_of: ['if grep -qs "^deploy:" Makefile; then make -sn deploy; fi']
+  # probe-only: gates .publish, e.g. frontends only deploy
+  publish:
     any_of: ['if grep -qs "^publish:" Makefile; then make -sn publish; fi']
 render:
   gitlab:
     include: .gitlab/monoplan.yml
     jobs:
-      cd: [.publish, .deploy-dev]
+      cd:
+        - {template: .publish, if: publish}
+        - .deploy-dev
+      publish: []
 ```
 
 ## .gitlab/monoplan.yml

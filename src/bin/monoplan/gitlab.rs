@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use yaml_rust2::yaml::Hash;
 use yaml_rust2::{Yaml, YamlEmitter};
 
-use crate::config::PlanConfig;
+use crate::config::{PlanConfig, Template};
 use crate::plan::Plan;
 use crate::render;
 
@@ -31,7 +31,10 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
         );
 
         for job in render::service_jobs(service, config, jobs)? {
-            let default_template = [format!(".{job}")];
+            let default_template = [Template {
+                name: format!(".{job}"),
+                only_if: None,
+            }];
             let templates = gitlab
                 .jobs
                 .iter()
@@ -39,10 +42,15 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                 .map_or(&default_template[..], |(_, templates)| templates);
 
             let mut previous: Option<String> = None;
-            for template in templates {
-                let name = format!("{} {}", &template[1..], service.path);
+            for template in templates.iter().filter(|template| {
+                template
+                    .only_if
+                    .as_ref()
+                    .is_none_or(|only_if| service.jobs.contains(only_if))
+            }) {
+                let name = format!("{} {}", &template.name[1..], service.path);
                 let mut definition = Hash::new();
-                definition.insert(text("extends"), text(template));
+                definition.insert(text("extends"), text(&template.name));
                 if let Some(previous) = previous {
                     definition.insert(text("needs"), Yaml::Array(vec![text(&previous)]));
                 }
@@ -110,7 +118,7 @@ mod tests {
     use yaml_rust2::YamlLoader;
 
     use super::render;
-    use crate::config::{GitlabConfig, Job, PlanConfig};
+    use crate::config::{GitlabConfig, Job, PlanConfig, Template};
     use crate::plan::Plan;
 
     fn config(gitlab: GitlabConfig) -> PlanConfig {
@@ -121,7 +129,7 @@ mod tests {
         PlanConfig {
             roots: vec![],
             ignore: vec![],
-            jobs: vec![job("ci"), job("cd")],
+            jobs: vec![job("ci"), job("cd"), job("publish")],
             metadata: vec![],
             delta: Default::default(),
             gitlab,
@@ -150,14 +158,27 @@ mod tests {
         let config = config(GitlabConfig {
             include: Some(".gitlab/monoplan.yml".to_owned()),
             noop: None,
-            jobs: vec![(
-                "cd".to_owned(),
-                vec![".publish".to_owned(), ".deploy-dev".to_owned()],
-            )],
+            jobs: vec![
+                (
+                    "cd".to_owned(),
+                    vec![
+                        Template {
+                            name: ".publish".to_owned(),
+                            only_if: Some("publish".to_owned()),
+                        },
+                        Template {
+                            name: ".deploy-dev".to_owned(),
+                            only_if: None,
+                        },
+                    ],
+                ),
+                ("publish".to_owned(), vec![]),
+            ],
         });
         let full = plan(json!([
-            {"path": "./a", "jobs": ["ci", "cd"], "metadata": {"agents": {"ci": "lg", "max-size": 2}}},
+            {"path": "./a", "jobs": ["ci", "cd", "publish"], "metadata": {"agents": {"ci": "lg", "max-size": 2}}},
             {"path": "./b", "jobs": ["ci"], "metadata": {}},
+            {"path": "./c", "jobs": ["cd"], "metadata": {}},
         ]))?;
 
         assert_yaml(
@@ -166,17 +187,20 @@ include:
   - local: .gitlab/monoplan.yml
 ci ./a:
   extends: .ci
-  variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
+  variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
 publish ./a:
   extends: .publish
-  variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
+  variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
 deploy-dev ./a:
   extends: .deploy-dev
   needs: [publish ./a]
-  variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
+  variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
 ci ./b:
   extends: .ci
-  variables: {SERVICE_PATH: ./b, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "false"}
+  variables: {SERVICE_PATH: ./b, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "false", MONOPLAN_JOB_PUBLISH: "false"}
+deploy-dev ./c:
+  extends: .deploy-dev
+  variables: {SERVICE_PATH: ./c, MONOPLAN_JOB_CI: "false", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "false"}
 "#,
             &render(&full, &config, &[])?,
         )?;

@@ -24,7 +24,14 @@ pub struct GitlabConfig {
     pub include: Option<String>,
     pub noop: Option<String>,
     // job name -> hidden job templates, chained via `needs` in order
-    pub jobs: Vec<(String, Vec<String>)>,
+    pub jobs: Vec<(String, Vec<Template>)>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Template {
+    pub name: String,
+    // rendered only if this job is planned for the service
+    pub only_if: Option<String>,
 }
 
 pub struct DeltaLimits {
@@ -173,13 +180,13 @@ fn gitlab_config(render: &Yaml, jobs: &[Job]) -> Result<GitlabConfig> {
                 if !jobs.iter().any(|job| job.name == name) {
                     bail!("{what}: unknown job");
                 }
-                let templates = str_list(templates, &what)?;
-                if templates.is_empty() {
-                    bail!("{what}: expected at least one template");
-                }
-                for template in &templates {
-                    template_name(template, &what)?;
-                }
+                let templates = match templates {
+                    Yaml::Array(items) => items
+                        .iter()
+                        .map(|item| template(item, &name, jobs, &what))
+                        .collect::<Result<_>>()?,
+                    _ => bail!("{what}: expected a list of templates"),
+                };
                 Ok((name, templates))
             })
             .collect::<Result<_>>()?,
@@ -195,6 +202,30 @@ fn gitlab_config(render: &Yaml, jobs: &[Job]) -> Result<GitlabConfig> {
         noop,
         jobs: templates,
     })
+}
+
+// `.name` or `{template: .name, if: <job>}`
+fn template(yaml: &Yaml, job: &str, jobs: &[Job], what: &str) -> Result<Template> {
+    let (name, only_if) = match yaml {
+        Yaml::String(name) => (name.clone(), None),
+        Yaml::Hash(_) => {
+            mapping(yaml, what, &["template", "if"])?;
+            let name = opt_str(&yaml["template"], &format!("{what}.template"))?
+                .ok_or_else(|| anyhow!("{what}: missing key 'template'"))?;
+            let only_if = opt_str(&yaml["if"], &format!("{what}.if"))?
+                .ok_or_else(|| anyhow!("{what}: missing key 'if'"))?;
+            if only_if == job {
+                bail!("{what}: '{name}' cannot depend on its own job");
+            }
+            if !jobs.iter().any(|known| known.name == only_if) {
+                bail!("{what}: '{name}' depends on unknown job '{only_if}'");
+            }
+            (name, Some(only_if))
+        }
+        _ => bail!("{what}: expected a template string or mapping"),
+    };
+    template_name(&name, what)?;
+    Ok(Template { name, only_if })
 }
 
 fn template_name(template: &str, what: &str) -> Result<()> {
@@ -300,7 +331,7 @@ mod tests {
     use monodeps::config::DepsfileType;
     use yaml_rust2::YamlLoader;
 
-    use super::PlanConfig;
+    use super::{PlanConfig, Template};
 
     fn parse(content: &str) -> Result<PlanConfig> {
         PlanConfig::from_yaml(&YamlLoader::load_from_str(content)?[0])
@@ -316,6 +347,8 @@ jobs:
   ci:
   cd:
     any_of: ["just -n publish", "just -n deploy"]
+  publish:
+    any_of: ["just -n publish"]
 metadata:
   agents: just ci-config
 delta:
@@ -326,7 +359,8 @@ render:
     include: .gitlab/monoplan.yml
     noop: .noop
     jobs:
-      cd: [.publish, .deploy-dev]
+      cd: [{template: .publish, if: publish}, .deploy-dev]
+      publish: []
 "#,
         )?;
 
@@ -346,10 +380,22 @@ render:
         );
         assert_eq!(Some(".noop"), config.gitlab.noop.as_deref());
         assert_eq!(
-            vec![(
-                "cd".to_owned(),
-                vec![".publish".to_owned(), ".deploy-dev".to_owned()]
-            )],
+            vec![
+                (
+                    "cd".to_owned(),
+                    vec![
+                        Template {
+                            name: ".publish".to_owned(),
+                            only_if: Some("publish".to_owned()),
+                        },
+                        Template {
+                            name: ".deploy-dev".to_owned(),
+                            only_if: None,
+                        },
+                    ]
+                ),
+                ("publish".to_owned(), vec![]),
+            ],
             config.gitlab.jobs
         );
 
@@ -406,8 +452,24 @@ render:
                 "unknown job",
             ),
             (
-                "jobs: {ci: {}}\nrender: {gitlab: {jobs: {ci: []}}}",
-                "at least one",
+                "jobs: {ci: {}}\nrender: {gitlab: {jobs: {ci: .ci}}}",
+                "expected a list of templates",
+            ),
+            (
+                "jobs: {ci: {}}\nrender: {gitlab: {jobs: {ci: [{template: .ci}]}}}",
+                "missing key 'if'",
+            ),
+            (
+                "jobs: {ci: {}}\nrender: {gitlab: {jobs: {ci: [{template: .ci, if: ci}]}}}",
+                "its own job",
+            ),
+            (
+                "jobs: {ci: {}}\nrender: {gitlab: {jobs: {ci: [{template: .ci, if: cd}]}}}",
+                "unknown job 'cd'",
+            ),
+            (
+                "jobs: {ci: {}, cd: {}}\nrender: {gitlab: {jobs: {ci: [{template: ci, if: cd}]}}}",
+                "hidden job",
             ),
             (
                 "jobs: {ci: {}}\nrender: {gitlab: {jobs: {ci: [build]}}}",
