@@ -42,17 +42,28 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                 .map_or(&default_template[..], |(_, templates)| templates);
 
             let mut previous: Option<String> = None;
-            for template in templates.iter().filter(|template| {
-                template
+            let mut skipped = false;
+            for template in templates {
+                if template
                     .only_if
                     .as_ref()
-                    .is_none_or(|only_if| service.jobs.contains(only_if))
-            }) {
+                    .is_some_and(|only_if| !service.jobs.contains(only_if))
+                {
+                    skipped = true;
+                    continue;
+                }
                 let name = format!("{} {}", &template.name[1..], service.path);
                 let mut definition = Hash::new();
                 definition.insert(text("extends"), text(&template.name));
-                if let Some(previous) = previous {
-                    definition.insert(text("needs"), Yaml::Array(vec![text(&previous)]));
+                match previous {
+                    Some(previous) => {
+                        definition.insert(text("needs"), Yaml::Array(vec![text(&previous)]));
+                    }
+                    // stage ordering would wait for, and fail with, earlier stage jobs of other services
+                    None if skipped => {
+                        definition.insert(text("needs"), Yaml::Array(vec![]));
+                    }
+                    None => {}
                 }
                 definition.insert(text("variables"), variables.clone());
 
@@ -200,6 +211,7 @@ ci ./b:
   variables: {SERVICE_PATH: ./b, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "false", MONOPLAN_JOB_PUBLISH: "false"}
 deploy-dev ./c:
   extends: .deploy-dev
+  needs: []
   variables: {SERVICE_PATH: ./c, MONOPLAN_JOB_CI: "false", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "false"}
 "#,
             &render(&full, &config, &[])?,
