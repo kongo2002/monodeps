@@ -74,12 +74,12 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                 definition.insert(text("extends"), text(&template.name));
                 match &previous {
                     Some(previous) => {
-                        definition.insert(text("needs"), Yaml::Array(vec![text(previous)]));
+                        definition.insert(text("needs"), Yaml::Array(vec![need(previous)]));
                     }
                     // stage ordering would wait for, and fail with, earlier stage jobs of other
                     // services, so only the service's own earlier jobs are awaited
                     None if skipped => {
-                        let needs = service_chains.iter().map(|name| text(name)).collect();
+                        let needs = service_chains.iter().map(|name| need(name)).collect();
                         definition.insert(text("needs"), Yaml::Array(needs));
                     }
                     None => {}
@@ -127,6 +127,11 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
     YamlEmitter::new(&mut output).dump(&Yaml::Hash(pipeline))?;
     output.push('\n');
     Ok(output)
+}
+
+// templates may drop jobs via `rules`, which must not invalidate the pipeline
+fn need(job: &str) -> Yaml {
+    hash([("job", text(job)), ("optional", Yaml::Boolean(true))])
 }
 
 fn text(value: &str) -> Yaml {
@@ -229,7 +234,7 @@ publish ./a:
   variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
 deploy-dev ./a:
   extends: .deploy-dev
-  needs: [publish ./a]
+  needs: [{job: publish ./a, optional: true}]
   variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
 ci ./b:
   extends: .ci
@@ -243,7 +248,7 @@ ci ./d:
   variables: {SERVICE_PATH: ./d, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "false"}
 deploy-dev ./d:
   extends: .deploy-dev
-  needs: [ci ./d]
+  needs: [{job: ci ./d, optional: true}]
   variables: {SERVICE_PATH: ./d, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "false"}
 "#,
             &render(&full, &config, &[])?,

@@ -336,7 +336,7 @@ publish ./svc:
     AGENTS_CI: lg             # metadata, flattened and upper-cased
 deploy-dev ./svc:
   extends: .deploy-dev
-  needs: [publish ./svc]
+  needs: [{job: publish ./svc, optional: true}]
   variables: ...
 ```
 
@@ -346,6 +346,7 @@ deploy-dev ./svc:
   service's jobs rendered before (in the order of `jobs`, which has to match
   the stage order), or `[]`. That way failures of other services in earlier
   stages do not block it.
+- Generated `needs` are `optional`, so templates may drop jobs via `rules`.
 - Templates can use the variables, e.g. `tags: [$AGENTS_CI]`.
 - `MONOPLAN_JOB_<NAME>` tells whether a job is planned for the service, even
   when it is not rendered via `--job`, e.g. to gate steps in `ci` on `cd`. It
