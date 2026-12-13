@@ -31,20 +31,16 @@ impl MakefileAnalyzer {
     }
 
     fn extract_from_line(&self, line: &str, dir: &Path) -> Vec<DepPattern> {
-        if !line.starts_with("include") {
+        let mut tokens = line.split_whitespace();
+        if !matches!(tokens.next(), Some("include" | "-include" | "sinclude")) {
             return Vec::new();
         }
 
-        line.split(" ")
-            .skip(1)
-            .flat_map(|include_path| {
-                // we skip include paths that include a Makefile variable (e.g. `$(FOOBAR)`)
-                if !self.variable_rgx.is_match(include_path) {
-                    DepPattern::plain(include_path, dir).ok()
-                } else {
-                    None
-                }
-            })
+        tokens
+            .take_while(|token| !token.starts_with('#'))
+            // we skip include paths that include a Makefile variable (e.g. `$(FOOBAR)`)
+            .filter(|include_path| !self.variable_rgx.is_match(include_path))
+            .flat_map(|include_path| DepPattern::plain(include_path, dir).ok())
             .collect()
     }
 }
@@ -80,6 +76,10 @@ mod tests {
 
     use super::MakefileAnalyzer;
 
+    fn absolute(path: &str) -> String {
+        crate::path::canonicalize(Path::new(path)).unwrap()
+    }
+
     fn from_line(line: &str) -> Result<Vec<DepPattern>> {
         let analyzer = MakefileAnalyzer::new()?;
         let path = Path::new(".");
@@ -109,6 +109,29 @@ mod tests {
         let extract = from_line("include ../foo.mk ../bar/Makefile")?;
 
         assert_eq!(2, extract.len());
+        Ok(())
+    }
+
+    #[test]
+    fn extract_include_variants() -> Result<()> {
+        for line in [
+            "include  ../foo.mk ",
+            "include\t../foo.mk",
+            "-include ../foo.mk",
+            "sinclude ../foo.mk",
+            "include ../foo.mk # shared rules",
+        ] {
+            let extract = from_line(line)?;
+            let paths: Vec<_> = extract.iter().map(ToString::to_string).collect();
+            assert_eq!(vec![absolute("../foo.mk")], paths, "{line:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn extract_ignores_include_prefixed_names() -> Result<()> {
+        assert!(from_line("include_dirs = a b")?.is_empty());
+        assert!(from_line("includes: a b")?.is_empty());
         Ok(())
     }
 
