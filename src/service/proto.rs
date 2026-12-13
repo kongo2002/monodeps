@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -73,25 +73,24 @@ impl LanguageAnalyzer for ProtoAnalyzer {
     }
 }
 
-fn extract_from_line(line: &str, proto_candidates: &[PathInfo]) -> Option<DepPattern> {
+/// All repository files the import of `line` may refer to. Without knowing the include paths
+/// of the compiler every file whose path ends with the import is a candidate.
+fn extract_from_line(line: &str, proto_candidates: &[PathInfo]) -> Vec<DepPattern> {
     if !line.starts_with("import") {
-        return None;
+        return Vec::new();
     }
 
     let parts: Vec<_> = line.splitn(3, "\"").collect();
-    if parts.len() != 3 {
-        return None;
+    if parts.len() != 3 || parts[1].is_empty() {
+        return Vec::new();
     }
 
-    let referenced_import = proto_candidates
+    let suffix = format!("{MAIN_SEPARATOR}{}", parts[1]);
+    proto_candidates
         .iter()
-        .find(|proto| proto.canonicalized.ends_with(parts[1]))?;
-
-    DepPattern::plain(
-        &referenced_import.canonicalized,
-        &referenced_import.canonicalized,
-    )
-    .ok()
+        .filter(|proto| proto.canonicalized.ends_with(&suffix))
+        .flat_map(|proto| DepPattern::plain(&proto.canonicalized, &proto.canonicalized))
+        .collect()
 }
 
 fn try_find_all_proto_files(index: &RepoIndex, root_dir: &str) -> Vec<PathInfo> {
@@ -105,4 +104,27 @@ fn find_all_proto_files(index: &RepoIndex, root_dir: &str) -> Result<Vec<PathInf
         .filter(|file| file.name.ends_with(".proto"))
         .map(|file| PathInfo::new(&file.path, root_dir))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::path::PathInfo;
+
+    use super::extract_from_line;
+
+    #[test]
+    fn imports_match_whole_path_components() {
+        let candidates: Vec<_> = ["aa/data.proto", "lib/a.proto", "other/a.proto", "a.protox"]
+            .iter()
+            .map(|path| PathInfo::new(path, "/r").unwrap())
+            .collect();
+
+        let found: Vec<_> = extract_from_line(r#"import "a.proto";"#, &candidates)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+
+        assert_eq!(vec!["/r/lib/a.proto", "/r/other/a.proto"], found);
+        assert!(extract_from_line(r#"import "";"#, &candidates).is_empty());
+    }
 }
