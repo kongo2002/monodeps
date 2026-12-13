@@ -1142,7 +1142,9 @@ mod tests {
         let (opts, services) = peer_services()?;
         let service = &services[&format!("{}/{name}", opts.target.canonicalized)];
 
-        let mut names: Vec<_> = dependency::service_dependencies(&services, service)
+        let all: Vec<_> = services.values().collect();
+        let edges = dependency::peer_edges(&all)?;
+        let mut names: Vec<_> = dependency::service_dependencies(&edges, service)
             .into_iter()
             .map(|svc| svc.path.relative_to(&opts.target))
             .collect();

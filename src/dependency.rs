@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::config::DepPattern;
 use crate::context::Context;
 use crate::path::PathInfo;
+use crate::peer::PeerMatcher;
 use crate::service::{BuildTrigger, Service};
 use anyhow::{Result, anyhow};
 
@@ -68,10 +70,9 @@ pub fn resolve(
 
     // 4. now gather all services that depend on the services that we already found.
     // we repeat this until we find no additional peer dependencies
-    loop {
-        updated = check_peer_dependencies(&mut service_map, &updated)?;
-        if updated.is_empty() {
-            break;
+    for (key, trigger) in peer_triggers(&service_map, &updated)? {
+        if let Some(service) = service_map.get_mut(&key) {
+            service.trigger(trigger);
         }
     }
 
@@ -107,54 +108,140 @@ fn check_direct_dependencies(
     Ok(changed)
 }
 
-fn check_peer_dependencies(
-    services: &mut HashMap<String, Service>,
-    changed_files: &Vec<PathInfo>,
-) -> Result<Vec<PathInfo>> {
-    let mut changed = Vec::new();
+/// The peer dependency triggers of all services depending, directly or transitively, on the
+/// `triggered` ones.
+fn peer_triggers(
+    services: &HashMap<String, Service>,
+    triggered: &[PathInfo],
+) -> Result<Vec<(String, BuildTrigger)>> {
+    let candidates: Vec<(&str, &DepPattern, bool)> = services
+        .iter()
+        .filter(|(_, svc)| !svc.has_trigger())
+        .flat_map(|(key, svc)| {
+            peer_patterns(svc).map(move |(pattern, auto)| (key.as_str(), pattern, auto))
+        })
+        .collect();
+    let matcher = PeerMatcher::new(candidates.iter().map(|(_, pattern, _)| *pattern))?;
+    let ids = pattern_ids(&matcher, candidates.iter().map(|(_, pattern, _)| *pattern))?;
 
-    for service in (*services).values_mut() {
-        if service.has_trigger() {
-            continue;
-        }
+    let mut triggers = Vec::new();
+    let mut done: HashSet<&str> = HashSet::new();
+    let mut frontier: Vec<&str> = triggered
+        .iter()
+        .map(|svc| svc.canonicalized.as_str())
+        .collect();
+    frontier.sort_unstable();
+    frontier.dedup();
 
-        if let Some((file_dependency, auto_dependency)) =
-            service_has_peer_dependency(service, changed_files)
-        {
-            changed.push(service.path.clone());
-            service.trigger(BuildTrigger::PeerDependency(
-                file_dependency.canonicalized.clone(),
-                auto_dependency,
-            ));
+    while !frontier.is_empty() {
+        let active: HashSet<usize> = candidates
+            .iter()
+            .zip(&ids)
+            .filter(|((key, _, _), _)| !done.contains(key))
+            .map(|(_, id)| *id)
+            .collect();
+        let matched = by_pattern(matcher.matches(&frontier, |id| active.contains(&id)));
+
+        let mut next = Vec::new();
+        for ((key, _, auto), id) in candidates.iter().zip(&ids) {
+            if done.contains(key) {
+                continue;
+            }
+            if let Some(peer) = matched.get(id).and_then(|svcs| svcs.first()) {
+                done.insert(key);
+                next.push(*key);
+                let trigger = BuildTrigger::PeerDependency(frontier[*peer].to_owned(), *auto);
+                triggers.push(((*key).to_owned(), trigger));
+            }
         }
+        frontier = next;
     }
 
-    Ok(changed)
+    Ok(triggers)
 }
 
-fn service_has_peer_dependency<'a>(
-    service: &Service,
-    changed_files: &'a Vec<PathInfo>,
-) -> Option<(&'a PathInfo, bool)> {
-    for changed_file in changed_files {
-        for dep in &service.depsfile.dependencies {
-            if dep.is_matched_by(&changed_file.canonicalized) {
-                // we found _some_ dependency on that service -> return early
-                return Some((changed_file, false));
-            }
-        }
+fn pattern_ids<'a, I>(matcher: &PeerMatcher, patterns: I) -> Result<Vec<usize>>
+where
+    I: IntoIterator<Item = &'a DepPattern>,
+{
+    patterns
+        .into_iter()
+        .map(|pattern| {
+            matcher
+                .id(pattern)
+                .ok_or_else(|| anyhow!("unknown peer dependency pattern {pattern}"))
+        })
+        .collect()
+}
 
-        for dep in &service.auto_dependencies {
-            if dep.includes_owning_service()
-                && dep.pattern.is_matched_by(&changed_file.canonicalized)
-            {
-                // we found _some_ dependency on that service -> return early
-                return Some((changed_file, true));
+/// The matched service indices per pattern id, sorted.
+fn by_pattern(pairs: HashSet<(usize, usize)>) -> HashMap<usize, Vec<usize>> {
+    let mut matched: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (svc, id) in pairs {
+        matched.entry(id).or_default().push(svc);
+    }
+    matched.values_mut().for_each(|svcs| svcs.sort_unstable());
+    matched
+}
+
+/// The patterns of `service` that make it depend on the services they refer to, and whether each
+/// one was auto-discovered.
+fn peer_patterns(service: &Service) -> impl Iterator<Item = (&DepPattern, bool)> {
+    service
+        .depsfile
+        .dependencies
+        .iter()
+        .map(|dep| (dep, false))
+        .chain(
+            service
+                .auto_dependencies
+                .iter()
+                .filter(|auto| auto.includes_owning_service())
+                .map(|auto| (&auto.pattern, true)),
+        )
+}
+
+/// `dependent` depends on the service `dependency` because of `pattern`.
+pub struct PeerEdge<'a> {
+    pub dependent: &'a Service,
+    pub pattern: &'a DepPattern,
+    pub dependency: &'a Service,
+}
+
+/// All peer dependencies among `services`, using the same matching as `resolve`.
+pub fn peer_edges<'a>(services: &[&'a Service]) -> Result<Vec<PeerEdge<'a>>> {
+    let candidates: Vec<(&Service, &DepPattern)> = services
+        .iter()
+        .flat_map(|svc| peer_patterns(svc).map(move |(pattern, _)| (*svc, pattern)))
+        .collect();
+    let matcher = PeerMatcher::new(candidates.iter().map(|(_, pattern)| *pattern))?;
+    let ids = pattern_ids(&matcher, candidates.iter().map(|(_, pattern)| *pattern))?;
+
+    let dirs: Vec<_> = services
+        .iter()
+        .map(|svc| svc.path.canonicalized.as_str())
+        .collect();
+    let matched = by_pattern(matcher.matches(&dirs, |_| true));
+
+    let mut edges = Vec::new();
+    for ((dependent, pattern), id) in candidates.into_iter().zip(ids) {
+        for dependency in matched
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|svc| services[*svc])
+        {
+            if dependency.path.canonicalized != dependent.path.canonicalized {
+                edges.push(PeerEdge {
+                    dependent,
+                    pattern,
+                    dependency,
+                });
             }
         }
     }
 
-    None
+    Ok(edges)
 }
 
 fn service_has_dependency<'a>(
@@ -220,25 +307,22 @@ pub fn owning_service<'a>(
     Ok(None)
 }
 
-/// All services `service` depends on, directly or transitively, using the same peer dependency
-/// matching as `resolve`.
-pub fn service_dependencies<'a>(
-    services: &'a HashMap<String, Service>,
-    service: &'a Service,
-) -> Vec<&'a Service> {
+/// All services `service` depends on, directly or transitively, according to `edges`.
+pub fn service_dependencies<'a>(edges: &[PeerEdge<'a>], service: &Service) -> Vec<&'a Service> {
     let mut found: Vec<&Service> = Vec::new();
-    let mut pending = vec![service];
+    let mut pending = vec![service.path.canonicalized.as_str()];
 
     while let Some(current) = pending.pop() {
-        for other in services.values() {
-            let known = other.path.canonicalized == service.path.canonicalized
+        for edge in edges {
+            let dependency = edge.dependency;
+            let known = dependency.path.canonicalized == service.path.canonicalized
                 || found
                     .iter()
-                    .any(|svc| svc.path.canonicalized == other.path.canonicalized);
+                    .any(|svc| svc.path.canonicalized == dependency.path.canonicalized);
 
-            if !known && depends_on(current, &other.path.canonicalized) {
-                found.push(other);
-                pending.push(other);
+            if edge.dependent.path.canonicalized == current && !known {
+                found.push(dependency);
+                pending.push(&dependency.path.canonicalized);
             }
         }
     }
@@ -246,17 +330,68 @@ pub fn service_dependencies<'a>(
     found
 }
 
-fn depends_on(service: &Service, service_path: &str) -> bool {
-    service
-        .depsfile
-        .dependencies
-        .iter()
-        .chain(
-            service
-                .auto_dependencies
-                .iter()
-                .filter(|auto| auto.includes_owning_service())
-                .map(|auto| &auto.pattern),
-        )
-        .any(|dep| dep.is_matched_by(service_path))
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+
+    use crate::config::Config;
+    use crate::context::Context;
+    use crate::path::PathInfo;
+    use crate::service::Service;
+
+    use super::resolve;
+
+    #[test]
+    fn resolve_peer_dependencies() -> Result<()> {
+        let dir = tempfile::Builder::default().prefix("mdtest").tempdir()?;
+        let root = dir.path();
+        let files = [
+            (".gitignore", "dist/\n"),
+            ("common/x", ""),
+            ("lib/Depsfile", "dependencies: [../common]"),
+            ("lib/a.go", ""),
+            ("lib/.config/c.yaml", ""),
+            ("lib/dist/out.js", ""),
+            ("glob-go/Depsfile", "dependencies: ['../lib/*.go']"),
+            ("glob-rs/Depsfile", "dependencies: ['../lib/*.rs']"),
+            ("broad/Depsfile", "dependencies: ['/**/*.go']"),
+            ("regex/Depsfile", "dependencies: [{regex: '^lib/.*\\.go$'}]"),
+            ("hidden/Depsfile", "dependencies: ['../lib/.config/*.yaml']"),
+            ("ignored/Depsfile", "dependencies: ['../lib/dist/*.js']"),
+            ("shared/a/Depsfile", "dependencies: [../../common]"),
+            ("dir/Depsfile", "dependencies: [../shared]"),
+        ];
+        std::fs::create_dir(root.join(".git"))?;
+        for (file, content) in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, content)?;
+        }
+
+        let opts = Context {
+            target: PathInfo::new(root, "")?,
+            config: Config::default(),
+            supported_roots: vec![],
+        };
+        let services = Service::discover(&opts)?;
+        let mut triggered: Vec<_> = resolve(services, vec!["common/x".to_owned()], &opts)?
+            .iter()
+            .map(|svc| svc.path.relative_to(&opts.target))
+            .collect();
+        triggered.sort();
+
+        assert_eq!(
+            vec![
+                "./broad",
+                "./dir",
+                "./glob-go",
+                "./hidden",
+                "./lib",
+                "./regex",
+                "./shared/a"
+            ],
+            triggered
+        );
+        Ok(())
+    }
 }

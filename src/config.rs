@@ -2,7 +2,7 @@ use std::fmt::Display;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use globset::{GlobBuilder, GlobMatcher};
+use globset::{Glob, GlobBuilder, GlobMatcher};
 use path_clean::PathClean;
 use regex::Regex;
 use yaml_rust2::Yaml;
@@ -114,8 +114,21 @@ pub struct DepPattern {
 
 #[derive(Debug, Clone)]
 enum Pattern {
-    Glob(GlobMatcher),
+    Glob {
+        matcher: GlobMatcher,
+        // the leading directories without any glob syntax, everything matched lies below
+        literal_dir: String,
+    },
     Regex(Regex),
+}
+
+/// How a `DepPattern` relates to the contents of a directory, judged by paths alone.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Scope<'a> {
+    Matches,
+    Disjoint,
+    /// Decided only by the entries below the given directory.
+    Search(&'a str),
 }
 
 impl DepPattern {
@@ -133,7 +146,11 @@ impl DepPattern {
             && str_path.contains(['*', '?'])
         {
             let raw = PathInfo::new("", root_dir)?;
-            let pattern = Some(Pattern::Glob(glob_matcher(str_path, &raw.canonicalized)?));
+            let (matcher, literal_dir) = glob_matcher(str_path, &raw.canonicalized)?;
+            let pattern = Some(Pattern::Glob {
+                matcher,
+                literal_dir,
+            });
 
             Ok(Self { raw, pattern })
         } else {
@@ -172,17 +189,70 @@ impl DepPattern {
     pub fn is_match(&self, path: &str) -> bool {
         match &self.pattern {
             // like plain paths, a glob matching a directory covers all of its contents
-            Some(Pattern::Glob(glob)) => Path::new(path).ancestors().any(|p| glob.is_match(p)),
+            Some(Pattern::Glob { matcher, .. }) => {
+                Path::new(path).ancestors().any(|p| matcher.is_match(p))
+            }
             Some(Pattern::Regex(regex)) => self.regex_match(regex, path),
             None => is_within(path, &self.raw.canonicalized),
         }
     }
 
-    pub fn is_matched_by(&self, path: &str) -> bool {
+    pub(crate) fn glob(&self) -> Option<&Glob> {
         match &self.pattern {
-            Some(Pattern::Glob(glob)) => glob.is_match(path),
-            Some(Pattern::Regex(regex)) => self.regex_match(regex, path),
-            None => is_within(&self.raw.canonicalized, path),
+            Some(Pattern::Glob { matcher, .. }) => Some(matcher.glob()),
+            _ => None,
+        }
+    }
+
+    /// The regex and the root it matches relative paths of.
+    pub(crate) fn rooted_regex(&self) -> Option<(&Regex, &str)> {
+        match &self.pattern {
+            Some(Pattern::Regex(regex)) => Some((regex, &self.raw.canonicalized)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn scope<'a>(&'a self, dir: &'a str) -> Scope<'a> {
+        match &self.pattern {
+            None => {
+                let plain = &self.raw.canonicalized;
+                if is_within(plain, dir) || is_within(dir, plain) {
+                    Scope::Matches
+                } else {
+                    Scope::Disjoint
+                }
+            }
+            // everything the glob matches lies below `literal_dir`, which makes the cheap
+            // path comparisons sufficient unless `dir` is below it
+            Some(Pattern::Glob { literal_dir, .. }) => {
+                if is_within(literal_dir, dir) {
+                    Scope::Search(literal_dir)
+                } else if !is_within(dir, literal_dir) {
+                    Scope::Disjoint
+                } else if self.is_match(dir) {
+                    Scope::Matches
+                } else {
+                    Scope::Search(dir)
+                }
+            }
+            Some(Pattern::Regex(regex)) => {
+                if self.regex_match(regex, dir) {
+                    Scope::Matches
+                } else {
+                    Scope::Search(dir)
+                }
+            }
+        }
+    }
+
+    /// Identifies the pattern including the root it is resolved against.
+    pub(crate) fn key(&self) -> String {
+        match &self.pattern {
+            Some(Pattern::Glob { matcher, .. }) => format!("glob:{}", matcher.glob().glob()),
+            Some(Pattern::Regex(regex)) => {
+                format!("regex:{}:{}", self.raw.canonicalized, regex.as_str())
+            }
+            None => format!("path:{}", self.raw.canonicalized),
         }
     }
 
@@ -219,14 +289,14 @@ impl AsRef<Path> for DepPattern {
 impl Display for DepPattern {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.pattern {
-            Some(Pattern::Glob(glob)) => f.write_str(glob.glob().glob()),
+            Some(Pattern::Glob { matcher, .. }) => f.write_str(matcher.glob().glob()),
             Some(Pattern::Regex(regex)) => f.write_str(regex.as_str()),
             None => f.write_str(&self.raw.canonicalized),
         }
     }
 }
 
-fn glob_matcher(pattern: &str, root_dir: &str) -> Result<GlobMatcher> {
+fn glob_matcher(pattern: &str, root_dir: &str) -> Result<(GlobMatcher, String)> {
     let mut base = PathBuf::from(root_dir);
     let mut rest = Vec::new();
 
@@ -246,6 +316,15 @@ fn glob_matcher(pattern: &str, root_dir: &str) -> Result<GlobMatcher> {
         }
     }
 
+    let literal_dir = rest
+        .iter()
+        .take_while(|part| !part.contains(['*', '?', '[', '{', '\\']))
+        .fold(base.clone(), |dir, part| dir.join(part));
+    let literal_dir = literal_dir
+        .to_str()
+        .ok_or_else(|| anyhow!("invalid glob root '{}'", literal_dir.display()))?
+        .to_owned();
+
     let mut base = base
         .to_str()
         .ok_or_else(|| anyhow!("invalid glob root '{}'", base.display()))?
@@ -260,10 +339,12 @@ fn glob_matcher(pattern: &str, root_dir: &str) -> Result<GlobMatcher> {
         rest.join("/")
     );
 
-    Ok(GlobBuilder::new(&glob)
+    let matcher = GlobBuilder::new(&glob)
         .literal_separator(true)
         .build()?
-        .compile_matcher())
+        .compile_matcher();
+
+    Ok((matcher, literal_dir))
 }
 
 /// List of supported languages/frameworks
@@ -485,7 +566,7 @@ mod tests {
     };
     use crate::path::PathInfo;
 
-    use super::{Config, DepPattern};
+    use super::{Config, DepPattern, Scope};
 
     fn absolute(path: &str) -> String {
         std::path::absolute(path)
@@ -715,6 +796,28 @@ dependencies:
     }
 
     #[test]
+    fn dep_pattern_scope() {
+        let scoped = DepPattern::new("../lib/*.go", "/repo/app").unwrap();
+        assert_eq!(Scope::Search("/repo/lib"), scoped.scope("/repo/lib"));
+        assert_eq!(Scope::Disjoint, scoped.scope("/repo/libs"));
+
+        let nested = DepPattern::new("/lib/sub/*.go", "/repo").unwrap();
+        assert_eq!(Scope::Search("/repo/lib/sub"), nested.scope("/repo/lib"));
+
+        let broad = DepPattern::new("/services/**/*.proto", "/repo").unwrap();
+        let search = Scope::Search("/repo/services/a");
+        assert_eq!(search, broad.scope("/repo/services/a"));
+
+        let dirs = DepPattern::new("/lib*", "/repo").unwrap();
+        assert_eq!(Scope::Matches, dirs.scope("/repo/lib/sub"));
+
+        let plain = DepPattern::new("../shared", "/repo/app").unwrap();
+        assert_eq!(Scope::Matches, plain.scope("/repo/shared/a"));
+        assert_eq!(Scope::Matches, plain.scope("/repo"));
+        assert_eq!(Scope::Disjoint, plain.scope("/repo/shared-a"));
+    }
+
+    #[test]
     fn dep_pattern_regex() {
         let pat = DepPattern::regex("\\.proto$", "/builds/repo").unwrap();
 
@@ -722,7 +825,6 @@ dependencies:
         assert!(!pat.is_match("/builds/repo/domains/foo/services/proto"));
         assert!(!pat.is_match("/builds/repo/domains/foo/services/file.proto/foo"));
 
-        assert!(pat.is_matched_by("/builds/repo/domains/foo/services/file.proto"));
         assert!(!pat.is_child_of("/builds/repo/domains/foo/services/file.proto"));
     }
 

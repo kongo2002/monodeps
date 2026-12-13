@@ -98,16 +98,20 @@ where
     let service = dependency::owning_service(&services, Path::new(&path.canonicalized), root)?
         .ok_or_else(|| anyhow!("cannot find service for: {service_path}"))?;
 
+    let all: Vec<_> = services.values().collect();
+    let edges = dependency::peer_edges(&all)?;
+
     let peers_of = |dep: &DepPattern| -> Vec<Cow<str>> {
-        let mut peers: Vec<_> = services
-            .values()
-            .filter(|other| {
-                other.path.canonicalized != service.path.canonicalized
-                    && dep.is_matched_by(&other.path.canonicalized)
+        let mut peers: Vec<_> = edges
+            .iter()
+            .filter(|edge| {
+                edge.dependent.path.canonicalized == service.path.canonicalized
+                    && std::ptr::eq(edge.pattern, dep)
             })
-            .map(|other| service_loc(other, opts))
+            .map(|edge| service_loc(edge.dependency, opts))
             .collect();
         peers.sort();
+        peers.dedup();
         peers
     };
 
@@ -140,7 +144,7 @@ where
         }
     }
 
-    let mut transitive: Vec<_> = dependency::service_dependencies(&services, service)
+    let mut transitive: Vec<_> = dependency::service_dependencies(&edges, service)
         .into_iter()
         .map(|svc| service_loc(svc, opts))
         .collect();

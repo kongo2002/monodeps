@@ -149,6 +149,13 @@ languages:
   - go
 ```
 
+A service is also rebuilt whenever a service it depends on is rebuilt,
+transitively. A dependency refers to another service if
+- a path lies inside the service or contains it
+- a glob or regex matches the service directory, one of its parent
+  directories, or any file below it that is not ignored via `.gitignore` or
+  `.ignore` (hidden files included)
+
 
 ### Global configuration
 
