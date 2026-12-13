@@ -52,7 +52,13 @@ impl LanguageAnalyzer for JavaScriptAnalyzer {
         }
 
         for file in files {
-            let package_json = parse_package_json(file)?;
+            let package_json = match parse_package_json(file) {
+                Ok(package_json) => package_json,
+                Err(err) => {
+                    log::warn!("javascript: skipping {}: {err}", file.display());
+                    continue;
+                }
+            };
 
             let all_dependencies = package_json
                 .dev_dependencies
@@ -86,7 +92,14 @@ where
 {
     let mut packages = HashMap::new();
     for path in index.named("package.json") {
-        let from_package_json = parse_package_json(path)?;
+        // one broken file (e.g. a template) must not hide all other workspace packages
+        let from_package_json = match parse_package_json(path) {
+            Ok(package_json) => package_json,
+            Err(err) => {
+                log::warn!("javascript: skipping {}: {err}", path.display());
+                continue;
+            }
+        };
         if !from_package_json.name.is_empty() {
             let parent = parent_dir(path)
                 .ok_or_else(|| anyhow!("cannot determine package.json directory"))?;
@@ -117,4 +130,65 @@ fn parse_package_json(path: &Path) -> Result<PackageJsonStub> {
     let package_json: PackageJsonStub = serde_json::from_reader(reader)?;
 
     Ok(package_json)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use crate::config::Config;
+    use crate::context::Context;
+    use crate::path::PathInfo;
+    use crate::service::index::RepoIndex;
+
+    use super::super::LanguageAnalyzer;
+    use super::JavaScriptAnalyzer;
+
+    #[test]
+    fn broken_package_json_only_skips_itself() {
+        let tmp = tempfile::Builder::new()
+            .prefix("js_test_")
+            .tempdir()
+            .unwrap();
+        let root = tmp.path();
+        for (dir, content) in [
+            ("lib", r#"{"name": "@repo/lib"}"#),
+            ("template", r#"{"name": {{name}}}"#),
+            (
+                "service",
+                r#"{"name": "service", "dependencies": {"@repo/lib": "*"}}"#,
+            ),
+            ("service/nested", "{"),
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("package.json"), content).unwrap();
+        }
+
+        let opts = Context {
+            target: PathInfo::new(root, "").unwrap(),
+            config: Config::default(),
+            supported_roots: vec![],
+        };
+        let analyzer = JavaScriptAnalyzer::new(opts.target.clone());
+        let files = [
+            root.join("service/package.json"),
+            root.join("service/nested/package.json"),
+        ];
+        let files: Vec<_> = files.iter().map(|file| file.as_path()).collect();
+
+        let deps = analyzer
+            .dependencies(
+                &files,
+                root.join("service").to_str().unwrap(),
+                &RepoIndex::build(root, |_, _| true),
+                &opts,
+            )
+            .unwrap();
+
+        let lib = root.join("lib");
+        assert_eq!(
+            vec![Some(lib.to_str().unwrap())],
+            deps.iter().map(|d| d.plain_path()).collect::<Vec<_>>()
+        );
+    }
 }

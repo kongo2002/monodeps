@@ -48,7 +48,13 @@ impl LanguageAnalyzer for PythonAnalyzer {
         let all_packages = self.packages(index);
 
         for file in files {
-            let pyproject = parse_pyproject(file)?;
+            let pyproject = match parse_pyproject(file) {
+                Ok(pyproject) => pyproject,
+                Err(err) => {
+                    log::warn!("python: skipping {}: {err}", file.display());
+                    continue;
+                }
+            };
 
             let sources = pyproject
                 .tool
@@ -90,7 +96,14 @@ fn try_load_packages(index: &RepoIndex, root: &str) -> HashMap<String, DepPatter
 fn load_packages(index: &RepoIndex, root: &Path) -> Result<HashMap<String, DepPattern>> {
     let mut packages = HashMap::new();
     for path in index.named("pyproject.toml") {
-        let pyproject = parse_pyproject(path)?;
+        // one broken file must not hide all other workspace packages
+        let pyproject = match parse_pyproject(path) {
+            Ok(pyproject) => pyproject,
+            Err(err) => {
+                log::warn!("python: skipping {}: {err}", path.display());
+                continue;
+            }
+        };
         if let Some(name) = pyproject.project.and_then(|p| p.name) {
             let parent = parent_dir(path)
                 .ok_or_else(|| anyhow!("cannot determine pyproject.toml directory"))?;
@@ -342,6 +355,10 @@ mod tests {
             "pyproject.toml",
             "[build-system]\nrequires = [\"hatchling\"]\n",
         );
+
+        let broken_dir = root.join("broken");
+        fs::create_dir(&broken_dir).unwrap();
+        write(&broken_dir, "pyproject.toml", "[project\n");
 
         let packages = load_packages(&RepoIndex::build(root, |_, _| true), root).unwrap();
         assert_eq!(packages.len(), 2);

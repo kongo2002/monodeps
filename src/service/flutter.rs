@@ -120,7 +120,13 @@ impl LanguageAnalyzer for FlutterAnalyzer {
                 log::debug!("flutter: analyzing dart pubspec file '{}'", file.display());
             }
 
-            let yaml = load_yaml(*file)?;
+            let yaml = match load_yaml(*file) {
+                Ok(yaml) => yaml,
+                Err(err) => {
+                    log::warn!("flutter: skipping {}: {err}", file.display());
+                    continue;
+                }
+            };
             dependencies.extend(self.analyze_pubspec(
                 &yaml,
                 &pubspec_dir,
@@ -138,8 +144,14 @@ impl LanguageAnalyzer for FlutterAnalyzer {
                 );
             }
 
+            // the pubspec dependencies found so far must survive a broken analysis options file
             let mut finder = ReferenceFinder::new();
-            dependencies.extend(finder.extract_from(analysis_options, &analyze_analysis_options)?);
+            match finder.extract_from(&analysis_options, &analyze_analysis_options) {
+                Ok(found) => dependencies.extend(found),
+                Err(err) => {
+                    log::warn!("flutter: skipping {}: {err}", analysis_options.display())
+                }
+            }
         }
 
         Ok(dependencies)
@@ -281,5 +293,51 @@ fn try_parse_workspace_pubspec(root: &PathInfo) -> Option<Workspace> {
         let dependencies = vec![yaml, lockfile];
 
         Some(Workspace { dependencies })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use crate::config::Config;
+    use crate::context::Context;
+    use crate::path::PathInfo;
+    use crate::service::index::RepoIndex;
+
+    use super::super::LanguageAnalyzer;
+    use super::FlutterAnalyzer;
+
+    #[test]
+    fn broken_analysis_options_keep_pubspec_dependencies() {
+        let tmp = tempfile::Builder::new()
+            .prefix("flutter_test_")
+            .tempdir()
+            .unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app")).unwrap();
+        fs::write(root.join("analysis_options.yaml"), "include: [\n").unwrap();
+        let pubspec = root.join("app/pubspec.yaml");
+        fs::write(&pubspec, "dependencies:\n  lib:\n    path: ../lib\n").unwrap();
+
+        let opts = Context {
+            target: PathInfo::new(root, "").unwrap(),
+            config: Config::default(),
+            supported_roots: vec![],
+        };
+        let analyzer = FlutterAnalyzer::new(&opts.target);
+
+        let deps = analyzer
+            .dependencies(
+                &[pubspec.as_path()],
+                root.join("app").to_str().unwrap(),
+                &RepoIndex::build(root, |_, _| true),
+                &opts,
+            )
+            .unwrap();
+
+        let lib = root.join("lib");
+        let paths: Vec<_> = deps.iter().map(|dep| dep.plain_path()).collect();
+        assert_eq!(vec![Some(lib.to_str().unwrap())], paths);
     }
 }
