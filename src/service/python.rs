@@ -56,7 +56,12 @@ impl LanguageAnalyzer for PythonAnalyzer {
                 .and_then(|u| u.sources)
                 .unwrap_or_default();
 
-            for (name, source) in sources {
+            for (name, source) in sources.into_iter().flat_map(|(name, sources)| {
+                sources
+                    .into_vec()
+                    .into_iter()
+                    .map(move |source| (name.clone(), source))
+            }) {
                 if let Some(rel_path) = source.path {
                     // Direct path dependency — resolve relative to the service directory
                     let abs = Path::new(dir).join(&rel_path);
@@ -121,7 +126,24 @@ struct ToolSection {
 
 #[derive(Deserialize, Debug)]
 struct UvSection {
-    sources: Option<HashMap<String, UvSource>>,
+    sources: Option<HashMap<String, UvSources>>,
+}
+
+/// A source is either a single table or a list of them (e.g. selected by markers).
+#[derive(Deserialize, Debug)]
+#[serde(untagged)]
+enum UvSources {
+    One(UvSource),
+    Many(Vec<UvSource>),
+}
+
+impl UvSources {
+    fn into_vec(self) -> Vec<UvSource> {
+        match self {
+            UvSources::One(source) => vec![source],
+            UvSources::Many(sources) => sources,
+        }
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -325,5 +347,51 @@ mod tests {
         assert_eq!(packages.len(), 2);
         assert!(packages.contains_key("lib-a"));
         assert!(packages.contains_key("lib-b"));
+    }
+
+    #[test]
+    fn list_sources_resolve_every_entry() {
+        let tmp = tempfile::Builder::new()
+            .prefix("py_test_")
+            .tempdir()
+            .unwrap();
+        let root = tmp.path();
+
+        let lib_dir = root.join("my-lib");
+        fs::create_dir(&lib_dir).unwrap();
+        write(&lib_dir, "pyproject.toml", "[project]\nname = \"my-lib\"\n");
+
+        let svc_dir = root.join("service");
+        fs::create_dir(&svc_dir).unwrap();
+        write(
+            &svc_dir,
+            "pyproject.toml",
+            r#"
+[project]
+name = "service"
+
+[tool.uv.sources]
+my-lib = [
+  { workspace = true, marker = "sys_platform == 'linux'" },
+  { index = "pytorch-cpu", marker = "sys_platform == 'darwin'" },
+]
+"#,
+        );
+
+        let opts = mk_opts(root);
+        let analyzer = PythonAnalyzer::new(opts.target.clone());
+        let pyproject = svc_dir.join("pyproject.toml");
+
+        let deps = analyzer
+            .dependencies(
+                &[pyproject.as_path()],
+                svc_dir.to_str().unwrap(),
+                &RepoIndex::build(root, |_, _| true),
+                &opts,
+            )
+            .unwrap();
+
+        assert_eq!(1, deps.len());
+        assert_eq!(Some(lib_dir.to_str().unwrap()), deps[0].plain_path());
     }
 }
