@@ -9,7 +9,7 @@ use crate::context::Context;
 use crate::path::PathInfo;
 
 use super::index::RepoIndex;
-use super::{LanguageAnalyzer, ReferenceLineFinder};
+use super::{LanguageAnalyzer, ReferenceLineFinder, quoted};
 
 pub(super) struct ProtoImports {
     root: PathInfo,
@@ -76,16 +76,14 @@ impl LanguageAnalyzer for ProtoAnalyzer {
 /// All repository files the import of `line` may refer to. Without knowing the include paths
 /// of the compiler every file whose path ends with the import is a candidate.
 fn extract_from_line(line: &str, proto_candidates: &[PathInfo]) -> Vec<DepPattern> {
-    if !line.starts_with("import") {
+    if line.split_whitespace().next() != Some("import") {
         return Vec::new();
     }
-
-    let parts: Vec<_> = line.splitn(3, "\"").collect();
-    if parts.len() != 3 || parts[1].is_empty() {
+    let Some(import) = quoted(line).filter(|import| !import.is_empty()) else {
         return Vec::new();
-    }
+    };
 
-    let suffix = format!("{MAIN_SEPARATOR}{}", parts[1]);
+    let suffix = format!("{MAIN_SEPARATOR}{import}");
     proto_candidates
         .iter()
         .filter(|proto| proto.canonicalized.ends_with(&suffix))
@@ -126,5 +124,15 @@ mod tests {
 
         assert_eq!(vec!["/r/lib/a.proto", "/r/other/a.proto"], found);
         assert!(extract_from_line(r#"import "";"#, &candidates).is_empty());
+
+        for line in [
+            "import 'a.proto';",
+            "  import public \"a.proto\";",
+            "import weak 'a.proto';",
+        ] {
+            assert_eq!(2, extract_from_line(line, &candidates).len(), "{line}");
+        }
+        assert!(extract_from_line(r#"// import "a.proto";"#, &candidates).is_empty());
+        assert!(extract_from_line(r#"imports = "a.proto""#, &candidates).is_empty());
     }
 }

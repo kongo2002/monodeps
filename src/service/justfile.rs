@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use crate::config::DepPattern;
 use crate::context::Context;
-use crate::service::ReferenceLineFinder;
+use crate::service::{ReferenceLineFinder, quoted};
 
 use super::LanguageAnalyzer;
 use super::index::RepoIndex;
@@ -43,58 +43,41 @@ where
 }
 
 fn extract_from_line(line: &str, dir: &Path) -> Option<DepPattern> {
-    if line.starts_with("import") {
-        extract_from_import(line, dir)
-    } else if line.starts_with("mod") {
-        extract_from_submodule(line, dir)
-    } else {
-        None
+    match line.split_whitespace().next()? {
+        "import" | "import?" => DepPattern::plain(quoted(line)?, dir).ok(),
+        "mod" | "mod?" => extract_from_submodule(line, dir),
+        _ => None,
     }
 }
 
 fn extract_from_submodule(line: &str, dir: &Path) -> Option<DepPattern> {
     // first we are looking for a named submodule like `mod something '../some.just'`
-    let parts: Vec<_> = line.splitn(3, "'").collect();
-    if parts.len() == 3 {
-        DepPattern::plain(parts[1], dir).ok()
-    } else {
-        // afterwards we are looking for the submodule shorthand `mod foobar`
-        let mut words: Vec<_> = line.split(" ").collect();
-        if words.len() == 2 {
-            let module_name = words.remove(1);
+    if let Some(path) = quoted(line) {
+        return DepPattern::plain(path, dir).ok();
+    }
 
-            // these are all the justfile variants the submodule could refer to
-            // we pick the first one that exists
-            let candidates = [
-                format!("./{module_name}.just"),
-                format!("./{module_name}/mod.just"),
-                format!("./{module_name}/justfile"),
-                format!("./{module_name}/.justfile"),
-            ];
-            candidates
-                .iter()
-                .flat_map(|justfile| {
-                    let path = PathBuf::from(dir).join(justfile);
-                    if path.is_file() {
-                        DepPattern::plain(path, dir).ok()
-                    } else {
-                        None
-                    }
-                })
-                .next()
+    // afterwards we are looking for the submodule shorthand `mod foobar`
+    let words: Vec<_> = line.split_whitespace().collect();
+    let [_, module_name] = words[..] else {
+        return None;
+    };
+
+    // these are all the justfile variants the submodule could refer to
+    // we pick the first one that exists
+    let candidates = [
+        format!("./{module_name}.just"),
+        format!("./{module_name}/mod.just"),
+        format!("./{module_name}/justfile"),
+        format!("./{module_name}/.justfile"),
+    ];
+    candidates.iter().find_map(|justfile| {
+        let path = PathBuf::from(dir).join(justfile);
+        if path.is_file() {
+            DepPattern::plain(path, dir).ok()
         } else {
             None
         }
-    }
-}
-
-fn extract_from_import(line: &str, dir: &Path) -> Option<DepPattern> {
-    let parts: Vec<_> = line.splitn(3, "'").collect();
-    if parts.len() != 3 {
-        return None;
-    }
-
-    DepPattern::plain(parts[1], dir).ok()
+    })
 }
 
 #[cfg(test)]
@@ -135,5 +118,26 @@ mod tests {
             Some("/tmp/some/usr/share/justfile".to_string()),
             extract("import '../usr/share/justfile'", dir)
         );
+    }
+
+    #[test]
+    fn match_quoted_paths() {
+        let dir = Path::new("/tmp/some/where");
+        let expected = Some("/tmp/some/common.just".to_string());
+        for line in [
+            "import \"../common.just\"",
+            "import? '../common.just'",
+            "mod common \"../common.just\"",
+            "mod? common '../common.just'",
+        ] {
+            assert_eq!(expected, extract(line, dir), "{line}");
+        }
+    }
+
+    #[test]
+    fn no_match_import_prefixed_names() {
+        let dir = Path::new("/tmp");
+        assert_eq!(None, extract("imports := 'a'", dir));
+        assert_eq!(None, extract("mode := \"fast\"", dir));
     }
 }

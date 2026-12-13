@@ -529,6 +529,14 @@ impl ReferenceLineFinder {
     }
 }
 
+/// The contents of the first single or double quoted string in `line`.
+fn quoted(line: &str) -> Option<&str> {
+    let start = line.find(['\'', '"'])?;
+    let quote = &line[start..=start];
+    let rest = &line[start + 1..];
+    rest.find(quote).map(|end| &rest[..end])
+}
+
 fn parent_dir(filename: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(filename);
     path.ancestors().nth(1).map(|x| x.to_owned())
