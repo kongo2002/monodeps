@@ -10,9 +10,24 @@ const NOOP: &str = "noop";
 
 // `jobs` restricts the rendered jobs, all if empty
 pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<String> {
-    render::check_selected(config, jobs)?;
-
+    let rendered = render::rendered_jobs(plan, config, jobs)?;
     let gitlab = &config.gitlab;
+    for (job, templates) in gitlab
+        .jobs
+        .iter()
+        .filter(|(job, _)| rendered.contains(&job.as_str()))
+    {
+        if let Some(only_if) = templates
+            .iter()
+            .filter_map(|template| template.only_if.as_ref())
+            .find(|only_if| !plan.jobs.contains(only_if))
+        {
+            bail!(
+                "job '{job}' depends on '{only_if}', which is not part of the plan (see `plan --job`)"
+            );
+        }
+    }
+
     let mut pipeline = Hash::new();
     if let Some(include) = &gitlab.include {
         pipeline.insert(
@@ -21,16 +36,16 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
         );
     }
 
-    let mut rendered = false;
+    let mut any_rendered = false;
     for service in &plan.services {
         let variables = Yaml::Hash(
-            render::variables(service, config)?
+            render::variables(service, plan, config)?
                 .into_iter()
                 .map(|(name, value)| (Yaml::String(name), Yaml::String(value)))
                 .collect(),
         );
 
-        for job in render::service_jobs(service, config, jobs)? {
+        for job in render::service_jobs(service, plan, &rendered)? {
             let default_template = [Template {
                 name: format!(".{job}"),
                 only_if: None,
@@ -74,13 +89,13 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                     bail!("GitLab job '{name}' is defined twice");
                 }
                 previous = Some(name);
-                rendered = true;
+                any_rendered = true;
             }
         }
     }
 
     // GitLab rejects child pipelines without any job
-    if !rendered {
+    if !any_rendered {
         let noop = match &gitlab.noop {
             Some(template) => hash([("extends", text(template))]),
             None => {
@@ -147,10 +162,11 @@ mod tests {
         }
     }
 
-    fn plan(services: serde_json::Value) -> Result<Plan> {
+    fn plan(jobs: &[&str], services: serde_json::Value) -> Result<Plan> {
         Ok(serde_json::from_value(json!({
             "mode": "full",
             "reason": "test",
+            "jobs": jobs,
             "services": services,
         }))?)
     }
@@ -186,11 +202,14 @@ mod tests {
                 ("publish".to_owned(), vec![]),
             ],
         });
-        let full = plan(json!([
-            {"path": "./a", "jobs": ["ci", "cd", "publish"], "metadata": {"agents": {"ci": "lg", "max-size": 2}}},
-            {"path": "./b", "jobs": ["ci"], "metadata": {}},
-            {"path": "./c", "jobs": ["cd"], "metadata": {}},
-        ]))?;
+        let full = plan(
+            &["ci", "cd", "publish"],
+            json!([
+                {"path": "./a", "jobs": ["ci", "cd", "publish"], "metadata": {"agents": {"ci": "lg", "max-size": 2}}},
+                {"path": "./b", "jobs": ["ci"], "metadata": {}},
+                {"path": "./c", "jobs": ["cd"], "metadata": {}},
+            ]),
+        )?;
 
         assert_yaml(
             r#"
@@ -227,10 +246,17 @@ noop:
   script: [echo nothing to do]
   rules: [{if: '$CI_PIPELINE_SOURCE == "parent_pipeline"'}]
 "#,
-            &render(&plan(json!([]))?, &config, &["cd".to_owned()])?,
+            &render(
+                &plan(&["ci", "cd", "publish"], json!([]))?,
+                &config,
+                &["cd".to_owned()],
+            )?,
         )?;
 
-        let only_b = plan(json!([{"path": "./b", "jobs": ["ci"], "metadata": {}}]))?;
+        let only_b = plan(
+            &["ci", "cd", "publish"],
+            json!([{"path": "./b", "jobs": ["ci"], "metadata": {}}]),
+        )?;
         let with_noop = PlanConfig {
             gitlab: GitlabConfig {
                 noop: Some(".noop".to_owned()),
@@ -245,18 +271,75 @@ noop:
     }
 
     #[test]
+    fn render_partial_plan() -> Result<()> {
+        let config = config(GitlabConfig {
+            jobs: vec![(
+                "cd".to_owned(),
+                vec![
+                    Template {
+                        name: ".publish".to_owned(),
+                        only_if: Some("publish".to_owned()),
+                    },
+                    Template {
+                        name: ".deploy-dev".to_owned(),
+                        only_if: None,
+                    },
+                ],
+            )],
+            ..GitlabConfig::default()
+        });
+        let partial = plan(
+            &["ci", "cd"],
+            json!([{"path": "./a", "jobs": ["ci", "cd"], "metadata": {}}]),
+        )?;
+
+        assert_yaml(
+            r#"
+ci ./a:
+  extends: .ci
+  variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true"}
+"#,
+            &render(&partial, &config, &["ci".to_owned()])?,
+        )?;
+
+        for (jobs, expected) in [
+            (
+                vec![],
+                "job 'cd' depends on 'publish', which is not part of the plan",
+            ),
+            (
+                vec!["cd"],
+                "job 'cd' depends on 'publish', which is not part of the plan",
+            ),
+            (vec!["publish"], "job 'publish' is not part of the plan"),
+        ] {
+            let jobs: Vec<_> = jobs.into_iter().map(str::to_owned).collect();
+            let err = render(&partial, &config, &jobs).unwrap_err();
+            assert!(err.to_string().contains(expected), "{err}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn render_errors() -> Result<()> {
         let config = config(GitlabConfig::default());
-        let valid = plan(json!([{"path": "./a", "jobs": ["ci"], "metadata": {}}]))?;
+        let valid = plan(
+            &["ci", "cd", "publish"],
+            json!([{"path": "./a", "jobs": ["ci"], "metadata": {}}]),
+        )?;
         let cases = [
             (&valid, "deploy", "unknown job 'deploy'"),
             (
-                &plan(json!([{"path": "./a", "jobs": ["lint"], "metadata": {}}]))?,
+                &plan(
+                    &["ci", "cd", "publish"],
+                    json!([{"path": "./a", "jobs": ["lint"], "metadata": {}}]),
+                )?,
                 "ci",
-                "job 'lint' is not configured",
+                "job 'lint' is not part of the plan",
             ),
             (
                 &plan(
+                    &["ci", "cd", "publish"],
                     json!([{"path": "./a", "jobs": ["ci"], "metadata": {"service": {"path": "x"}}}]),
                 )?,
                 "ci",

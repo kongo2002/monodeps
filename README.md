@@ -226,7 +226,8 @@ monoplan plan --base origin/main > plan.json
 - `--services GLOB,..` restricts the plan to the matching affected services,
   e.g. `--services svc/foo,app/*` (relative to the target directory). A pattern
   matching no service fails.
-- `--job NAME` (repeatable) probes and plans only the given jobs.
+- `--job NAME` (repeatable) probes and plans only the given jobs. Rendering
+  any other job, or a template depending on one via `if`, fails.
 - Neither can be combined with `--state`/`--write-state`.
 - Unresolvable revisions fail; providing the git history is up to the caller.
 - `--base` requires git 2.39 or newer.
@@ -268,6 +269,7 @@ non-zero fails the run. The plan is written to STDOUT:
   "reason": "no previous state",
   "base": "<sha>",
   "head": "<sha>",
+  "jobs": ["ci", "cd"],
   "services": [
     {"path": "./svc", "jobs": ["ci", "cd"], "metadata": {"agents": {"ci": "lg"}}}
   ]
@@ -327,7 +329,7 @@ publish ./svc:
   extends: .publish
   variables:
     SERVICE_PATH: ./svc
-    MONOPLAN_JOB_CI: "true"   # per configured job, regardless of --job
+    MONOPLAN_JOB_CI: "true"   # per probed job, regardless of --job
     MONOPLAN_JOB_CD: "true"
     AGENTS_CI: lg             # metadata, flattened and upper-cased
 deploy-dev ./svc:
@@ -342,7 +344,8 @@ deploy-dev ./svc:
   other services in earlier stages do not block it.
 - Templates can use the variables, e.g. `tags: [$AGENTS_CI]`.
 - `MONOPLAN_JOB_<NAME>` tells whether a job is planned for the service, even
-  when it is not rendered via `--job`, e.g. to gate steps in `ci` on `cd`.
+  when it is not rendered via `--job`, e.g. to gate steps in `ci` on `cd`. It
+  is missing for jobs the plan did not probe (`plan --job`).
 - In merge request pipelines, child jobs without `rules` are dropped, so the
   templates need some, e.g. `rules: [{if: $CI_PIPELINE_SOURCE == "parent_pipeline"}]`.
 - Array metadata values are passed as JSON strings.

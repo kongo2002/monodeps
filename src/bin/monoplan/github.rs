@@ -9,22 +9,17 @@ const MAX_MATRIX: usize = 256;
 
 // `jobs` restricts the rendered jobs, all if empty
 pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<String> {
-    render::check_selected(config, jobs)?;
-
-    let mut matrices: Vec<(&str, Vec<Value>)> = config
-        .jobs
-        .iter()
-        .filter(|job| jobs.is_empty() || jobs.contains(&job.name))
-        .map(|job| (job.name.as_str(), Vec::new()))
-        .collect();
+    let rendered = render::rendered_jobs(plan, config, jobs)?;
+    let mut matrices: Vec<(&str, Vec<Value>)> =
+        rendered.iter().map(|job| (*job, Vec::new())).collect();
 
     for service in &plan.services {
-        let variables: Map<String, Value> = render::variables(service, config)?
+        let variables: Map<String, Value> = render::variables(service, plan, config)?
             .into_iter()
             .map(|(name, value)| (name, Value::String(value)))
             .collect();
 
-        for job in render::service_jobs(service, config, jobs)? {
+        for job in render::service_jobs(service, plan, &rendered)? {
             if let Some((_, include)) = matrices.iter_mut().find(|(name, _)| name == job) {
                 include.push(Value::Object(variables.clone()));
             }
@@ -72,10 +67,11 @@ mod tests {
         }
     }
 
-    fn plan(services: Value) -> Result<Plan> {
+    fn plan(jobs: &[&str], services: Value) -> Result<Plan> {
         Ok(serde_json::from_value(json!({
             "mode": "full",
             "reason": "test",
+            "jobs": jobs,
             "services": services,
         }))?)
     }
@@ -89,10 +85,13 @@ mod tests {
 
     #[test]
     fn render_matrices() -> Result<()> {
-        let full = plan(json!([
-            {"path": "./a", "jobs": ["ci", "cd"], "metadata": {"agents": {"ci": "lg", "max-size": 2}}},
-            {"path": "./b", "jobs": ["ci"], "metadata": {}},
-        ]))?;
+        let full = plan(
+            &["ci", "cd"],
+            json!([
+                {"path": "./a", "jobs": ["ci", "cd"], "metadata": {"agents": {"ci": "lg", "max-size": 2}}},
+                {"path": "./b", "jobs": ["ci"], "metadata": {}},
+            ]),
+        )?;
         let a = json!({
             "SERVICE_PATH": "./a",
             "MONOPLAN_JOB_CI": "true",
@@ -114,9 +113,18 @@ mod tests {
             json!({"ci": {"include": [a, b]}}),
             rendered(&full, &["ci"])?
         );
+        let partial = plan(
+            &["ci"],
+            json!([{"path": "./b", "jobs": ["ci"], "metadata": {}}]),
+        )?;
+        assert_eq!(
+            json!({"ci": {"include": [{"SERVICE_PATH": "./b", "MONOPLAN_JOB_CI": "true"}]}}),
+            rendered(&partial, &[])?
+        );
+        assert!(render(&partial, &config(), &["cd".to_owned()]).is_err());
         assert_eq!(
             json!({"cd": {"include": []}}),
-            rendered(&plan(json!([]))?, &["cd"])?
+            rendered(&plan(&["ci", "cd"], json!([]))?, &["cd"])?
         );
         Ok(())
     }
@@ -127,13 +135,24 @@ mod tests {
             .map(|i| json!({"path": format!("./{i}"), "jobs": ["ci"], "metadata": {}}))
             .collect();
         let cases = [
-            (plan(json!([]))?, "deploy", "unknown job 'deploy'"),
             (
-                plan(json!([{"path": "./a", "jobs": ["lint"], "metadata": {}}]))?,
-                "ci",
-                "job 'lint' is not configured",
+                plan(&["ci", "cd"], json!([]))?,
+                "deploy",
+                "unknown job 'deploy'",
             ),
-            (plan(Value::Array(services))?, "ci", "matrix limit of 256"),
+            (
+                plan(
+                    &["ci", "cd"],
+                    json!([{"path": "./a", "jobs": ["lint"], "metadata": {}}]),
+                )?,
+                "ci",
+                "job 'lint' is not part of the plan",
+            ),
+            (
+                plan(&["ci", "cd"], Value::Array(services))?,
+                "ci",
+                "matrix limit of 256",
+            ),
         ];
 
         for (plan, job, expected) in cases {

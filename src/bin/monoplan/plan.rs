@@ -35,6 +35,8 @@ pub struct Plan {
     pub base: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    // the probed jobs, services without one of them planned may still need it
+    pub jobs: Vec<String>,
     pub services: Vec<PlannedService>,
 }
 
@@ -212,6 +214,7 @@ fn build(
         reason: reason.to_owned(),
         base,
         head,
+        jobs: config.jobs.iter().map(|job| job.name.clone()).collect(),
         services,
     })
 }
@@ -407,6 +410,7 @@ pub mod tests {
             plan["services"]
         );
         assert_eq!(json!(base), plan["base"]);
+        assert_eq!(json!(["ci", "cd"]), plan["jobs"]);
 
         git(root, &["checkout", "-q", "main"])?;
         write_files(root, &[("c/src", "")])?;
