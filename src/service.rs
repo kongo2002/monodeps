@@ -321,10 +321,10 @@ pub struct AutoDependency {
 }
 
 impl AutoDependency {
-    // generated code only depends on the buf inputs themselves, not on the rest of the service
-    // owning them (e.g. its implementation)
+    // neither generated code nor referenced projects depend on the rest of the service owning
+    // their inputs (e.g. its implementation)
     pub fn includes_owning_service(&self) -> bool {
-        self.language != Language::Buf
+        !matches!(self.language, Language::Buf | Language::Dotnet)
     }
 }
 

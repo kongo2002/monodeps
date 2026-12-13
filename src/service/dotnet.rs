@@ -1,6 +1,8 @@
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use anyhow::{Result, anyhow};
 use regex::{Captures, Regex};
@@ -10,7 +12,7 @@ use sxd_xpath::{Context as XPathContext, Factory, XPath};
 
 use crate::config::DepPattern;
 use crate::context::Context;
-use crate::path::PathInfo;
+use crate::path::{PathInfo, canonicalize, is_within};
 use crate::service::parent_dir;
 
 use super::index::RepoIndex;
@@ -51,6 +53,7 @@ struct MsBuildDirs<'a> {
     root: &'a PathInfo,
 }
 
+#[cfg(test)]
 impl<'a> MsBuildDirs<'a> {
     fn project(dir: &'a Path, root: &'a PathInfo) -> Self {
         Self {
@@ -65,13 +68,15 @@ impl<'a> MsBuildDirs<'a> {
 struct MsBuildFileReferences {
     imports: Vec<DepPattern>,
     project_relative: Vec<DepPattern>,
-    project_references: Vec<DepPattern>,
-    removed_project_references: Vec<DepPattern>,
+    project_references: Vec<PathBuf>,
+    removed_project_references: Vec<PathBuf>,
 }
 
-struct Import {
-    service_dir: String,
-    name: String,
+/// The dependencies of a set of MSBuild files and the project files they reference.
+#[derive(Default)]
+struct MsBuildReferences {
+    dependencies: Vec<DepPattern>,
+    projects: Vec<PathBuf>,
 }
 
 pub(super) struct DotnetAnalyzer {
@@ -80,7 +85,9 @@ pub(super) struct DotnetAnalyzer {
     imports: XPath,
     rule_sets: XPath,
     proto_includes: XPath,
+    items: XPath,
     path_of_file_above: Regex,
+    projects: RefCell<HashMap<PathBuf, Rc<MsBuildReferences>>>,
 }
 
 impl DotnetAnalyzer {
@@ -91,9 +98,15 @@ impl DotnetAnalyzer {
             imports: build_xpath("//Import[@Project]/@Project")?,
             rule_sets: build_xpath("//CodeAnalysisRuleSet")?,
             proto_includes: build_xpath("//Protobuf[@Include]/@Include")?,
+            items: build_xpath(
+                "//Compile[@Include]/@Include | //Content[@Include]/@Include \
+                 | //EmbeddedResource[@Include]/@Include | //None[@Include]/@Include \
+                 | //AdditionalFiles[@Include]/@Include",
+            )?,
             path_of_file_above: Regex::new(
                 r"(?i)\$\(\[MSBuild\]::GetPathOfFileAbove\(\s*'?([^',)]+?)'?\s*(?:,\s*'?([^')]*?)'?\s*)?\)\)",
             )?,
+            projects: RefCell::default(),
         })
     }
 
@@ -103,53 +116,68 @@ impl DotnetAnalyzer {
             .iter()
             .flat_map(|include| include.split(';'))
             .map(str::trim)
-            // glob patterns cannot be anchored to the project directory, they would match
-            // proto files of every other project as well
-            .filter(|include| !include.is_empty() && !include.contains(['*', '?']))
+            .filter(|include| !include.is_empty())
             .map(str::to_owned)
             .collect())
     }
 
-    fn extract_project_references(
-        &self,
-        doc: &Document,
-        dirs: MsBuildDirs,
-        package_namespaces: &[String],
-    ) -> Result<Vec<String>> {
-        self.extract_project_dirs(&self.proj_refs, doc, dirs, package_namespaces)
+    /// Item includes (e.g. `Content`) outside of the project directory, the ones inside are
+    /// covered by the project directory itself.
+    fn extract_item_includes(&self, doc: &Document, dirs: MsBuildDirs) -> Result<Vec<String>> {
+        let project_dir = dirs.project.to_string_lossy();
+
+        Ok(self
+            .select_paths(&self.items, doc, dirs)?
+            .iter()
+            .flat_map(|include| include.split(';'))
+            .map(str::trim)
+            .filter(|include| {
+                !include.is_empty()
+                    && canonicalize(&dirs.project.join(include))
+                        .is_ok_and(|path| !is_within(&path, &project_dir))
+            })
+            .map(str::to_owned)
+            .collect())
     }
 
-    fn extract_project_dirs(
+    /// The project files selected by `xpath`, restricted to the ones whose name starts with any
+    /// of the `package_namespaces` unless empty.
+    fn extract_project_files(
         &self,
         xpath: &XPath,
         doc: &Document,
         dirs: MsBuildDirs,
         package_namespaces: &[String],
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<PathBuf>> {
         Ok(self
             .select_paths(xpath, doc, dirs)?
             .into_iter()
-            .flat_map(|include| extract_project_dir(&include))
-            .filter(|import| {
+            .filter(|include| {
                 package_namespaces.is_empty()
-                    || package_namespaces
-                        .iter()
-                        .any(|package| import.name.starts_with(package))
+                    || Path::new(include)
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            package_namespaces
+                                .iter()
+                                .any(|package| name.starts_with(package))
+                        })
             })
-            .map(|import| import.service_dir)
+            .flat_map(|include| canonicalize(&dirs.project.join(include)))
+            .map(PathBuf::from)
             .collect())
     }
 
-    /// Collects the references of the given directory files and every MSBuild file they
-    /// (transitively) import.
-    fn directory_file_references(
+    /// Collects the references of the given MSBuild files and every MSBuild file they
+    /// (transitively) import, evaluated for each of the `project_dirs`.
+    fn msbuild_references(
         &self,
-        dir_files: &[PathBuf],
+        files: &[PathBuf],
         project_dirs: &[PathBuf],
         root: &PathInfo,
         package_namespaces: &[String],
-    ) -> Vec<DepPattern> {
-        let mut pending: Vec<PathBuf> = dir_files.to_vec();
+    ) -> MsBuildReferences {
+        let mut pending: Vec<PathBuf> = files.to_vec();
         let mut visited = HashSet::new();
         let mut collected = MsBuildFileReferences::default();
 
@@ -190,29 +218,69 @@ impl DotnetAnalyzer {
         }
 
         // removals are applied regardless of their order relative to the inclusion
-        let removed: HashSet<_> = collected
-            .removed_project_references
-            .iter()
-            .filter_map(DepPattern::plain_path)
+        let removed: HashSet<_> = collected.removed_project_references.iter().collect();
+        let projects: Vec<PathBuf> = collected
+            .project_references
+            .into_iter()
+            .filter(|project| !removed.contains(project))
             .collect();
-        let mut seen = HashSet::new();
-
-        collected
-            .imports
+        let project_dirs = projects
             .iter()
-            .chain(&collected.project_relative)
-            .chain(
-                collected
-                    .project_references
-                    .iter()
-                    .filter(|dep| dep.plain_path().is_none_or(|path| !removed.contains(path))),
-            )
-            .filter(|dep| {
-                dep.plain_path()
-                    .is_some_and(|plain| seen.insert(plain.to_owned()))
-            })
-            .cloned()
-            .collect()
+            .filter_map(|project| parent_dir(project))
+            .flat_map(|dir| DepPattern::plain(&dir, &dir));
+
+        let dependencies = collected
+            .imports
+            .into_iter()
+            .chain(collected.project_relative)
+            .chain(project_dirs)
+            .collect();
+
+        MsBuildReferences {
+            dependencies: unique(dependencies),
+            projects,
+        }
+    }
+
+    /// The inputs of a referenced project, cached as projects are usually shared by many
+    /// services.
+    fn project_references(
+        &self,
+        project: &Path,
+        root: &PathInfo,
+        package_namespaces: &[String],
+    ) -> Rc<MsBuildReferences> {
+        if let Some(cached) = self.projects.borrow().get(project) {
+            return cached.clone();
+        }
+
+        let mut references = MsBuildReferences::default();
+        if let Some(project_dir) = parent_dir(project) {
+            let dir_files = directory_files(&project_dir, root);
+            let msbuild_files: Vec<_> = std::iter::once(project.to_path_buf())
+                .chain(dir_files.iter().cloned())
+                .collect();
+            references = self.msbuild_references(
+                &msbuild_files,
+                std::slice::from_ref(&project_dir),
+                root,
+                package_namespaces,
+            );
+
+            let project_dir_str = project_dir.to_string_lossy();
+            references.dependencies.extend(
+                dir_files
+                    .into_iter()
+                    .chain(editorconfig_files(&project_dir_str, root))
+                    .flat_map(|file| DepPattern::plain(file, &project_dir)),
+            );
+        }
+
+        let references = Rc::new(references);
+        self.projects
+            .borrow_mut()
+            .insert(project.to_path_buf(), references.clone());
+        references
     }
 
     fn msbuild_file_references(
@@ -250,16 +318,26 @@ impl DotnetAnalyzer {
                     .project_relative
                     .push(DepPattern::plain(rule_set, project_dir)?);
             }
-            for reference in self.extract_project_references(&doc, dirs, package_namespaces)? {
+            for include in self
+                .extract_proto_includes(&doc, dirs)?
+                .into_iter()
+                .chain(self.extract_item_includes(&doc, dirs)?)
+            {
                 references
-                    .project_references
-                    .push(DepPattern::plain(reference, project_dir)?);
+                    .project_relative
+                    .push(include_pattern(&include, project_dir)?);
             }
-            for removal in self.extract_project_dirs(&self.proj_ref_removals, &doc, dirs, &[])? {
-                references
-                    .removed_project_references
-                    .push(DepPattern::plain(removal, project_dir)?);
-            }
+            references
+                .project_references
+                .extend(self.extract_project_files(
+                    &self.proj_refs,
+                    &doc,
+                    dirs,
+                    package_namespaces,
+                )?);
+            references
+                .removed_project_references
+                .extend(self.extract_project_files(&self.proj_ref_removals, &doc, dirs, &[])?);
         }
 
         Ok(references)
@@ -333,8 +411,11 @@ impl LanguageAnalyzer for DotnetAnalyzer {
         opts: &Context,
     ) -> Result<Vec<DepPattern>> {
         let package_namespaces = &opts.config.auto_discovery.dotnet.package_namespaces;
-        let mut collected_imports = Vec::new();
+        let root = &opts.target;
+        let mut collected = Vec::new();
         let mut project_dirs = Vec::new();
+        let mut pending = Vec::new();
+        let mut visited = HashSet::new();
 
         for file in files {
             if log::log_enabled!(log::Level::Debug) {
@@ -345,50 +426,54 @@ impl LanguageAnalyzer for DotnetAnalyzer {
                 continue;
             };
 
-            let file_content = std::fs::read_to_string(*file)?;
-            let parsed_xml = parse_xml(&file_content)?;
-            let doc = parsed_xml.as_document();
-            let dirs = MsBuildDirs::project(&project_dir, &opts.target);
-            let imports = self
-                .extract_project_references(&doc, dirs, package_namespaces)?
-                .into_iter()
-                .chain(self.extract_proto_includes(&doc, dirs)?);
-
-            for import in imports {
-                collected_imports.push(DepPattern::plain(&import, &project_dir)?);
-            }
-
+            visited.insert(file.to_path_buf());
+            let references = self.msbuild_references(
+                &[file.to_path_buf()],
+                std::slice::from_ref(&project_dir),
+                root,
+                package_namespaces,
+            );
+            collected.extend(references.dependencies);
+            pending.extend(references.projects);
             project_dirs.push(project_dir);
         }
 
-        // look for directory files like `Directory.Build.props`
-        let dir_files: Vec<_> = DIRECTORY_FILES
-            .iter()
-            .filter_map(|dir_file| nearest_ancestor(dir_file.filename(), dir, &opts.target))
-            .collect();
-        collected_imports.extend(self.directory_file_references(
-            &dir_files,
-            &project_dirs,
-            &opts.target,
-            package_namespaces,
-        ));
+        let dir_files = directory_files(Path::new(dir), root);
+        let references =
+            self.msbuild_references(&dir_files, &project_dirs, root, package_namespaces);
+        collected.extend(references.dependencies);
+        pending.extend(references.projects);
         for dir_file in dir_files {
-            collected_imports.push(DepPattern::plain(dir_file, dir)?);
+            collected.push(DepPattern::plain(dir_file, dir)?);
+        }
+
+        // referenced projects are built along with the service, so their inputs are the
+        // service's inputs, not the whole service owning them
+        while let Some(project) = pending.pop() {
+            let within_root = project
+                .to_str()
+                .is_some_and(|path| is_within(path, &root.canonicalized));
+            if !within_root || !visited.insert(project.clone()) {
+                continue;
+            }
+            let references = self.project_references(&project, root, package_namespaces);
+            collected.extend(references.dependencies.iter().cloned());
+            pending.extend(references.projects.iter().cloned());
         }
 
         // look for `global.json`
-        if let Some(global_json) = nearest_ancestor("global.json", dir, &opts.target) {
-            collected_imports.push(DepPattern::plain(global_json, dir)?);
+        if let Some(global_json) = nearest_ancestor("global.json", dir, root) {
+            collected.push(DepPattern::plain(global_json, dir)?);
         }
 
-        for config in editorconfig_files(dir, &opts.target)
+        for config in editorconfig_files(dir, root)
             .into_iter()
-            .chain(nuget_config_files(dir, &opts.target))
+            .chain(nuget_config_files(dir, root))
         {
-            collected_imports.push(DepPattern::plain(config, dir)?);
+            collected.push(DepPattern::plain(config, dir)?);
         }
 
-        Ok(collected_imports)
+        Ok(unique(collected))
     }
 }
 
@@ -460,20 +545,30 @@ fn normalize_separators(path: &str) -> String {
     path.replace(alt_separator, std::path::MAIN_SEPARATOR_STR)
 }
 
-/// Convert the project file reference to the service directory
-/// e.g. '../Common.Logging/Common.Logging.csproj' -> '../Common.Logging'
-fn extract_project_dir(include: &str) -> Option<Import> {
-    let path = PathBuf::from(include);
-    let service_dir = path
-        .ancestors()
-        .nth(1)
-        .and_then(|p| p.to_str())
-        .map(|p| p.to_string())
-        .filter(|p| !p.is_empty())?;
+/// The directory files like `Directory.Build.props` MSBuild picks up for projects in `dir`.
+fn directory_files(dir: &Path, root: &PathInfo) -> Vec<PathBuf> {
+    DIRECTORY_FILES
+        .iter()
+        .filter_map(|dir_file| nearest_ancestor(dir_file.filename(), dir, root))
+        .collect()
+}
 
-    let name = path.file_stem()?.to_str()?.to_string();
+fn include_pattern(include: &str, project_dir: &Path) -> Result<DepPattern> {
+    // globs are resolved relative to the given directory even if absolute
+    let base = if Path::new(include).is_absolute() {
+        Path::new(include).ancestors().last().unwrap_or(project_dir)
+    } else {
+        project_dir
+    };
+    DepPattern::new(include, base)
+}
 
-    Some(Import { service_dir, name })
+fn unique(dependencies: Vec<DepPattern>) -> Vec<DepPattern> {
+    let mut seen = HashSet::new();
+    dependencies
+        .into_iter()
+        .filter(|dep| seen.insert(dep.key()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -482,7 +577,11 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{DotnetAnalyzer, MsBuildDirs, editorconfig_files, parse_xml};
+    use crate::config::Config;
+    use crate::context::Context;
     use crate::path::PathInfo;
+    use crate::service::LanguageAnalyzer;
+    use crate::service::index::RepoIndex;
 
     const CSPROJ01: &str = include_str!("../../tests/resources/dotnet_proj01.csproj");
 
@@ -490,13 +589,14 @@ mod tests {
         PathInfo::new("", "/repo").unwrap()
     }
 
-    fn project_references(namespaces: &[String]) -> Vec<String> {
+    fn project_references(namespaces: &[String]) -> Vec<PathBuf> {
         let analyzer = DotnetAnalyzer::new().unwrap();
         let parsed = parse_xml(CSPROJ01).unwrap();
         let mut extracted = analyzer
-            .extract_project_references(
+            .extract_project_files(
+                &analyzer.proj_refs,
                 &parsed.as_document(),
-                MsBuildDirs::project(Path::new("/repo"), &repo_root()),
+                MsBuildDirs::project(Path::new("/repo/app"), &repo_root()),
                 namespaces,
             )
             .unwrap();
@@ -508,24 +608,21 @@ mod tests {
 
     #[test]
     fn extract_references() {
-        let extracted = project_references(&[]);
-
-        assert_eq!(extracted.len(), 2, "number of project references");
         assert_eq!(
-            extracted,
+            project_references(&[]),
             vec![
-                String::from("../Common.Logging"),
-                String::from("../Common.Tracing"),
+                PathBuf::from("/repo/Common.Logging/Common.Logging.csproj"),
+                PathBuf::from("/repo/Common.Tracing/Common.Tracing.csproj"),
             ]
         );
     }
 
     #[test]
     fn filter_references_by_namespaces() {
-        let extracted = project_references(&[String::from("Common.Logging")]);
-
-        assert_eq!(extracted.len(), 1, "number of project references");
-        assert_eq!(extracted, vec![String::from("../Common.Logging"),]);
+        assert_eq!(
+            project_references(&[String::from("Common.Logging")]),
+            vec![PathBuf::from("/repo/Common.Logging/Common.Logging.csproj")]
+        );
     }
 
     #[test]
@@ -544,6 +641,7 @@ mod tests {
             vec![
                 String::from("../Other.Service/Protos/service.proto"),
                 String::from("Protos/local.proto"),
+                String::from("Protos/*.proto"),
             ]
         );
     }
@@ -576,12 +674,14 @@ mod tests {
         let services = root.join("services");
         let project_dirs = [services.join("Service"), services.join("Other")];
         let analyzer = DotnetAnalyzer::new().unwrap();
-        let deps = analyzer.directory_file_references(
-            &[props],
-            &project_dirs,
-            &PathInfo::new("", root).unwrap(),
-            &[],
-        );
+        let deps = analyzer
+            .msbuild_references(
+                &[props],
+                &project_dirs,
+                &PathInfo::new("", root).unwrap(),
+                &[],
+            )
+            .dependencies;
 
         assert_eq!(deps.len(), 6, "no duplicate dependencies");
 
@@ -641,12 +741,14 @@ mod tests {
         .unwrap();
 
         let analyzer = DotnetAnalyzer::new().unwrap();
-        let deps = analyzer.directory_file_references(
-            &[nested_props],
-            &[nested.join("App")],
-            &PathInfo::new("", &root).unwrap(),
-            &[],
-        );
+        let deps = analyzer
+            .msbuild_references(
+                &[nested_props],
+                &[nested.join("App")],
+                &PathInfo::new("", &root).unwrap(),
+                &[],
+            )
+            .dependencies;
 
         let actual: HashSet<_> = deps
             .iter()
@@ -683,5 +785,74 @@ mod tests {
             files,
             vec![service.join(".editorconfig"), nested.join(".editorconfig")]
         );
+    }
+
+    #[test]
+    fn resolves_referenced_projects_transitively() {
+        let dir = tempfile::Builder::default()
+            .prefix("mdtest")
+            .tempdir()
+            .unwrap();
+        let root = dir.path();
+        let write = |path: &str, content: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        };
+        write(
+            "svc/App/App.csproj",
+            r#"<Project><ItemGroup>
+  <ProjectReference Include="../../lib/Client/Client.csproj" />
+</ItemGroup></Project>"#,
+        );
+        write(
+            "lib/Client/Client.csproj",
+            r#"<Project><ItemGroup>
+  <Protobuf Include="../Proto/service.proto" />
+  <Content Include="../../migrations/**/*.sql" />
+  <ProjectReference Include="../../shared/Jwt/Jwt.csproj" />
+</ItemGroup></Project>"#,
+        );
+        write(
+            "shared/Jwt/Jwt.csproj",
+            r#"<Project><ItemGroup>
+  <ProjectReference Include="../../lib/Client/Client.csproj" />
+</ItemGroup></Project>"#,
+        );
+
+        let context = Context {
+            target: PathInfo::new(root, "").unwrap(),
+            config: Config::default(),
+            supported_roots: vec![],
+        };
+        let app = root.join("svc/App/App.csproj");
+        let deps = DotnetAnalyzer::new()
+            .unwrap()
+            .dependencies(
+                &[app.as_path()],
+                root.join("svc").to_str().unwrap(),
+                &RepoIndex::build(root, |_, _| true),
+                &context,
+            )
+            .unwrap();
+
+        let plain: HashSet<_> = deps
+            .iter()
+            .filter_map(|dep| dep.plain_path().map(PathBuf::from))
+            .collect();
+        let expected: HashSet<_> = [
+            root.join("lib/Client"),
+            root.join("lib/Proto/service.proto"),
+            root.join("shared/Jwt"),
+        ]
+        .into();
+        assert_eq!(plain, expected);
+
+        let matches = |path: &str| {
+            let path = root.join(path);
+            deps.iter().any(|dep| dep.is_match(path.to_str().unwrap()))
+        };
+        assert!(matches("migrations/v1/init.sql"));
+        assert!(!matches("other/v1/init.sql"));
     }
 }

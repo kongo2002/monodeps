@@ -39,7 +39,7 @@ of "accuracy"):
 
  | Language     | Support    | Description                                                             |
  | ---          | ---        | ---                                                                     |
- | C#           | very good  | full support for `csproj` files and directory configuration             |
+ | C#           | very good  | `csproj` files, transitive project references, directory configuration  |
  | Kustomize    | very good  | support for recursively referenced resources                            |
  | Justfile     | very good  | support for imports and submodules                                      |
  | Flutter/Dart | very good  | support for fonts, assets, workspaces, local dependencies and overrides |
@@ -56,14 +56,19 @@ whose relevant files (e.g. `*.csproj`, `pubspec.yaml`, `*.go`) are present in a
 service directory. The discovered dependencies are added to the ones that are
 explicitly listed in the `Depsfile`.
 
-The only exception is *buf*: a service depends on the local protobuf inputs of
+One exception is *buf*: a service depends on the local protobuf inputs of
 every `buf.gen*.yaml` template whose plugin `out` directory lies within the
 service, no matter where the template is located. Relative paths in a template
 are resolved from the template's directory. A plugin's `types` restrict the
 inputs to the proto files declaring the given packages or top-level types,
-whereas `exclude_types` skip files declaring excluded ones only. Unlike other
-auto-discovered files, these do not make the service depend on the whole service
-owning them.
+whereas `exclude_types` skip files declaring excluded ones only.
+
+Unlike other auto-discovered files, neither these buf inputs nor C# project
+references make the service depend on the whole service owning them. Instead,
+the inputs of referenced C# projects (their directories, directory
+configuration, protobuf and other items) are resolved transitively, e.g. a
+service referencing the gRPC client project of another service is not rebuilt
+when only that service's implementation changes.
 
 
 ### Service discovery
