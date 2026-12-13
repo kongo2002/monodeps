@@ -130,6 +130,10 @@ pub fn run(
     let revs = Some((base.clone(), head.clone()));
 
     if !git::is_ancestor(dir, &base, &head)? {
+        // missing history makes rebased branches look unrebased
+        if git::is_shallow(dir)? {
+            bail!("cannot determine whether HEAD is rebased onto {rev} in a shallow clone");
+        }
         let reason = format!("HEAD is not rebased onto {rev}");
         return Ok((build(ctx, config, &[], revs, Mode::Full, &reason)?, None));
     }
@@ -541,6 +545,21 @@ pub mod tests {
         git(root, &["commit", "-q", "-a", "--amend", "--no-edit"])?;
         let (whitespace, _) = plan(&next, false, 1060)?;
         assert_eq!(Mode::Full, whitespace.mode, "{}", whitespace.reason);
+
+        let shallow_dir = tempfile::Builder::default().prefix("monoplan").tempdir()?;
+        let shallow = shallow_dir.path();
+        let url = format!("file://{}", root.display());
+        git(
+            shallow,
+            &["clone", "-q", "--depth", "1", "-b", "feature", &url, "."],
+        )?;
+        git(
+            shallow,
+            &["fetch", "-q", "--depth", "1", "origin", "main:main"],
+        )?;
+        let shallow_ctx = mk_context(shallow)?;
+        let source = Source::Base("main".to_owned());
+        assert!(run(&shallow_ctx, &config, &source, &[], &Delta::default()).is_err());
 
         let unknown = State {
             base: "0".repeat(40),

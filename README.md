@@ -212,7 +212,8 @@ monoplan plan --base origin/main > plan.json
  | `render gitlab`   | render a plan as GitLab child pipeline                        |
  | `render github`   | render a plan as GitHub Actions matrices                      |
 
-- If `HEAD` is not rebased onto `REF` the plan is empty.
+- If `HEAD` is not rebased onto `REF` the plan is empty. In a shallow clone
+  lacking the history to tell, the run fails instead.
 - `--services GLOB,..` restricts the plan to the matching affected services,
   e.g. `--services svc/foo,app/*` (relative to the target directory). A pattern
   matching no service fails.

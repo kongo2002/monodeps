@@ -33,6 +33,18 @@ pub fn is_ancestor(dir: &Path, ancestor: &str, commit: &str) -> Result<bool> {
     }
 }
 
+pub fn is_shallow(dir: &Path) -> Result<bool> {
+    let output = git(dir, &["rev-parse", "--is-shallow-repository"])?;
+    if !output.status.success() {
+        bail!(
+            "git rev-parse --is-shallow-repository failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).trim() == "true")
+}
+
 pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<String>> {
     let output = git(
         dir,
