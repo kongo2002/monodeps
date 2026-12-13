@@ -45,8 +45,9 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                 .collect(),
         );
 
-        // the last rendered template of each of the service's jobs so far
-        let mut service_chains: Vec<String> = Vec::new();
+        // every template of the service rendered so far: an optional need dropped via `rules`
+        // must not release a job from waiting on the service's earlier jobs
+        let mut service_rendered: Vec<String> = Vec::new();
         for job in render::service_jobs(service, plan, &rendered)? {
             let default_template = [Template {
                 name: format!(".{job}"),
@@ -58,31 +59,24 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                 .find(|(name, _)| name == job)
                 .map_or(&default_template[..], |(_, templates)| templates);
 
-            let mut previous: Option<String> = None;
-            let mut skipped = false;
+            // stage ordering only until a template of this job is rendered or skipped; after a
+            // skip it would wait for, and fail with, earlier stage jobs of other services
+            let mut chained = false;
             for template in templates {
                 if template
                     .only_if
                     .as_ref()
                     .is_some_and(|only_if| !service.jobs.contains(only_if))
                 {
-                    skipped = true;
+                    chained = true;
                     continue;
                 }
                 let name = format!("{} {}", &template.name[1..], service.path);
                 let mut definition = Hash::new();
                 definition.insert(text("extends"), text(&template.name));
-                match &previous {
-                    Some(previous) => {
-                        definition.insert(text("needs"), Yaml::Array(vec![need(previous)]));
-                    }
-                    // stage ordering would wait for, and fail with, earlier stage jobs of other
-                    // services, so only the service's own earlier jobs are awaited
-                    None if skipped => {
-                        let needs = service_chains.iter().map(|name| need(name)).collect();
-                        definition.insert(text("needs"), Yaml::Array(needs));
-                    }
-                    None => {}
+                if chained {
+                    let needs = service_rendered.iter().map(|name| need(name)).collect();
+                    definition.insert(text("needs"), Yaml::Array(needs));
                 }
                 definition.insert(text("variables"), variables.clone());
 
@@ -92,10 +86,10 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                 {
                     bail!("GitLab job '{name}' is defined twice");
                 }
-                previous = Some(name);
+                service_rendered.push(name);
+                chained = true;
                 any_rendered = true;
             }
-            service_chains.extend(previous);
         }
     }
 
@@ -234,7 +228,7 @@ publish ./a:
   variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
 deploy-dev ./a:
   extends: .deploy-dev
-  needs: [{job: publish ./a, optional: true}]
+  needs: [{job: ci ./a, optional: true}, {job: publish ./a, optional: true}]
   variables: {SERVICE_PATH: ./a, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "true", AGENTS_CI: lg, AGENTS_MAX_SIZE: "2"}
 ci ./b:
   extends: .ci
