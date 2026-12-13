@@ -297,7 +297,9 @@ monoplan plan --base origin/main --state last.json --write-state next.json
   - the branch changes differ from the previous run
   - the previous base is no ancestor of the current base
   - `delta.max_chain` or `delta.max_age` is exceeded
-- The previous base must be fetched, otherwise the run fails.
+- A previous base missing from a complete clone was rewritten (e.g. by a
+  force-push) and results in a full plan; in a shallow clone the run fails, as
+  it may just not be fetched.
 
 ### GitLab child pipelines
 

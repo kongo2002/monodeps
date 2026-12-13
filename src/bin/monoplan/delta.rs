@@ -93,10 +93,17 @@ pub fn decide(
     }
 
     if git::rev_parse(dir, &previous.base).is_err() {
-        bail!(
-            "previous base {} from state not found (incomplete fetch?)",
+        if git::is_shallow(dir)? {
+            bail!(
+                "previous base {} from state not found in shallow clone (incomplete fetch?)",
+                previous.base
+            );
+        }
+        // a complete clone contains every ancestor of `base`, so the previous base was rewritten
+        return Ok(Decision::Full(format!(
+            "previous base {} no longer exists",
             previous.base
-        );
+        )));
     }
 
     if !git::is_ancestor(dir, &previous.base, base)? {

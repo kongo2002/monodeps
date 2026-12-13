@@ -311,7 +311,7 @@ pub mod tests {
 
     use super::{Mode, Plan, Source, run, service_patterns};
     use crate::config::{Job, Metadata, PlanConfig};
-    use crate::delta::{Delta, State};
+    use crate::delta::{self, Delta, State};
 
     pub fn write_files(root: &Path, files: &[(&str, &str)]) -> Result<()> {
         for (file, content) in files {
@@ -570,7 +570,16 @@ pub mod tests {
             base: "0".repeat(40),
             ..state
         };
-        assert!(plan(&unknown, false, 1060).is_err());
+        let (rewritten, _) = plan(&unknown, false, 1060)?;
+        assert_eq!(Mode::Full, rewritten.mode, "{}", rewritten.reason);
+
+        let shallow_delta = Delta {
+            previous: Some(unknown),
+            force_full: false,
+            now: 1060,
+        };
+        let limits = Default::default();
+        assert!(delta::decide(shallow, &shallow_delta, &limits, "HEAD", "").is_err());
         Ok(())
     }
 }
