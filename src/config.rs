@@ -8,7 +8,7 @@ use regex::Regex;
 use yaml_rust2::Yaml;
 
 use crate::path::{PathInfo, is_within};
-use crate::utils::{load_yaml, yaml_str_list};
+use crate::utils::{load_yaml, mapping, str_list};
 
 #[derive(Default, Debug)]
 pub struct Config {
@@ -41,40 +41,46 @@ pub struct FlutterConfig {
 impl Config {
     pub fn new(path: &str, root: &PathInfo) -> Result<Config> {
         let yaml = load_yaml(path)?;
+        Self::from_yaml(&yaml, root).with_context(|| format!("invalid config {path}"))
+    }
+
+    fn from_yaml(yaml: &Yaml, root: &PathInfo) -> Result<Config> {
+        optional_mapping(yaml, "config", &["global_dependencies", "auto_discovery"])?;
+        let global_dependencies = dependency_list(
+            &yaml["global_dependencies"],
+            "global_dependencies",
+            &root.canonicalized,
+            &root.canonicalized,
+        )?;
 
         let auto_disc = &yaml["auto_discovery"];
-
-        let global_dependencies = match &yaml["global_dependencies"] {
-            Yaml::BadValue | Yaml::Null => Vec::new(),
-            Yaml::Array(deps) => deps
-                .iter()
-                .map(|elem| {
-                    parse_dependency(elem, &root.canonicalized, &root.canonicalized)
-                        .with_context(|| format!("{path}: invalid global dependency"))
-                })
-                .collect::<Result<_>>()?,
-            _ => bail!("{path}: global_dependencies must be a list"),
-        };
-
-        let go_disc = &auto_disc["go"];
-        let go_package_prefixes = yaml_str_list(&go_disc["package_prefixes"]);
-
-        let dotnet_disc = &auto_disc["dotnet"];
-        let dotnet_package_namespaces = yaml_str_list(&dotnet_disc["package_namespaces"]);
-
-        let flutter_disc = &auto_disc["flutter"];
-        let flutter_git_repositories = yaml_str_list(&flutter_disc["git_repositories"]);
+        optional_mapping(auto_disc, "auto_discovery", &["go", "dotnet", "flutter"])?;
+        let go = &auto_disc["go"];
+        optional_mapping(go, "auto_discovery.go", &["package_prefixes"])?;
+        let dotnet = &auto_disc["dotnet"];
+        optional_mapping(dotnet, "auto_discovery.dotnet", &["package_namespaces"])?;
+        let flutter = &auto_disc["flutter"];
+        optional_mapping(flutter, "auto_discovery.flutter", &["git_repositories"])?;
 
         Ok(Config {
             auto_discovery: AutoDiscoveryConfig {
                 go: GoConfig {
-                    package_prefixes: go_package_prefixes,
+                    package_prefixes: strings(
+                        &go["package_prefixes"],
+                        "auto_discovery.go.package_prefixes",
+                    )?,
                 },
                 dotnet: DotnetConfig {
-                    package_namespaces: dotnet_package_namespaces,
+                    package_namespaces: strings(
+                        &dotnet["package_namespaces"],
+                        "auto_discovery.dotnet.package_namespaces",
+                    )?,
                 },
                 flutter: FlutterConfig {
-                    git_repositories: flutter_git_repositories,
+                    git_repositories: strings(
+                        &flutter["git_repositories"],
+                        "auto_discovery.flutter.git_repositories",
+                    )?,
                 },
             },
             global_dependencies,
@@ -416,7 +422,14 @@ impl TryFrom<&str> for Language {
             "python" | "uv" => Ok(Language::Python),
             "rust" | "cargo" => Ok(Language::Rust),
             "buf" => Ok(Language::Buf),
-            unknown => Err(format!("unknown language: {}", unknown)),
+            unknown => Err(format!(
+                "unknown language '{unknown}' [supported: {}]",
+                Language::VALUES
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
         }
     }
 }
@@ -470,84 +483,96 @@ impl Depsfile {
             .nth(1)
             .ok_or_else(|| anyhow!("cannot determine Depsfile directory"))?;
 
-        let languages = parse_languages(&config_yaml["languages"], &file);
-        let dep_patterns = &config_yaml["dependencies"];
+        let parse = || -> Result<Depsfile> {
+            optional_mapping(&config_yaml, "Depsfile", &["languages", "dependencies"])?;
 
-        let empty = Vec::new();
-        let dependencies = dep_patterns
-            .as_vec()
-            .unwrap_or(&empty)
-            .iter()
-            .filter_map(|elem| {
-                parse_dependency(elem, dir, &root_dir)
-                    .inspect_err(|err| {
-                        let path = file.as_ref().display();
-                        log::warn!("{path}: invalid dependency: {err}");
-                    })
-                    .ok()
+            let languages = strings(&config_yaml["languages"], "languages")?
+                .iter()
+                .map(|language| {
+                    Language::try_from(language.as_str()).map_err(|err| anyhow!("languages: {err}"))
+                })
+                .collect::<Result<_>>()?;
+            let dependencies =
+                dependency_list(&config_yaml["dependencies"], "dependencies", dir, &root_dir)?;
+
+            Ok(Depsfile {
+                dependencies,
+                languages,
             })
-            .collect();
+        };
 
-        let known_keys = ["languages", "dependencies"];
-
-        // warn about unknown configuration values
-        if log::log_enabled!(log::Level::Warn) {
-            config_yaml.as_hash().iter().for_each(|hash| {
-                for unknown_key in hash
-                    .keys()
-                    .flat_map(|key| key.as_str())
-                    .filter(|key| !known_keys.contains(key))
-                {
-                    log::warn!(
-                        "{}: unknown configuration '{}'",
-                        file.as_ref().display(),
-                        unknown_key
-                    );
-                }
-            });
-        }
-
-        Ok(Depsfile {
-            dependencies,
-            languages,
-        })
+        parse().with_context(|| format!("invalid Depsfile {}", file.as_ref().display()))
     }
 }
 
-fn parse_dependency<D, R>(yaml: &Yaml, current_dir: D, root_dir: R) -> Result<DepPattern>
+/// Like `mapping`, but a missing or empty value is valid as well.
+fn optional_mapping(yaml: &Yaml, what: &str, allowed: &[&str]) -> Result<()> {
+    match yaml {
+        Yaml::BadValue | Yaml::Null => Ok(()),
+        _ => mapping(yaml, what, allowed).map(|_| ()),
+    }
+}
+
+/// Like `str_list`, rejecting empty strings.
+fn strings(yaml: &Yaml, what: &str) -> Result<Vec<String>> {
+    let values = str_list(yaml, what)?;
+    if values.iter().any(String::is_empty) {
+        bail!("{what}: entries must not be empty");
+    }
+    Ok(values)
+}
+
+fn dependency_list<D, R>(
+    yaml: &Yaml,
+    what: &str,
+    current_dir: D,
+    root_dir: R,
+) -> Result<Vec<DepPattern>>
 where
     D: AsRef<Path>,
     R: AsRef<Path>,
 {
-    if let Some(str) = yaml.as_str() {
-        if str.starts_with("/") {
-            DepPattern::new(format!(".{str}"), root_dir)
-        } else {
-            DepPattern::new(str, current_dir)
-        }
-    } else if let Some(str) = yaml["regex"].as_str() {
-        DepPattern::regex(str, root_dir)
-    } else {
-        Err(anyhow!("expecting string or 'regex' property"))
+    match yaml {
+        Yaml::BadValue | Yaml::Null => Ok(Vec::new()),
+        Yaml::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                parse_dependency(item, &format!("{what}[{idx}]"), &current_dir, &root_dir)
+            })
+            .collect(),
+        _ => bail!("{what}: expected a list"),
     }
 }
 
-fn parse_languages<P>(value: &Yaml, file: P) -> Vec<Language>
+fn parse_dependency<D, R>(
+    yaml: &Yaml,
+    what: &str,
+    current_dir: D,
+    root_dir: R,
+) -> Result<DepPattern>
 where
-    P: AsRef<Path>,
+    D: AsRef<Path>,
+    R: AsRef<Path>,
 {
-    let values = yaml_str_list(value);
-    values
-        .into_iter()
-        .filter_map(|value| match value.as_str().try_into() {
-            Ok(language) => Some(language),
-            Err(err) => {
-                let path = file.as_ref().display();
-                log::warn!("{path}: {err}");
-                None
-            }
-        })
-        .collect()
+    match yaml {
+        Yaml::String(path) if path.is_empty() => bail!("{what}: path must not be empty"),
+        Yaml::String(path) => {
+            let pattern = match path.strip_prefix('/') {
+                Some(absolute) => DepPattern::new(format!("./{absolute}"), root_dir),
+                None => DepPattern::new(path, current_dir),
+            };
+            pattern.with_context(|| format!("{what}: invalid path '{path}'"))
+        }
+        Yaml::Hash(_) => {
+            mapping(yaml, what, &["regex"])?;
+            let regex = yaml["regex"]
+                .as_str()
+                .ok_or_else(|| anyhow!("{what}: 'regex' must be a string"))?;
+            DepPattern::regex(regex, root_dir).with_context(|| format!("{what}: invalid regex"))
+        }
+        _ => bail!("{what}: expected a path or a mapping with 'regex'"),
+    }
 }
 
 #[cfg(test)]
@@ -558,7 +583,6 @@ mod tests {
 
     use anyhow::Result;
     use tempfile::TempDir;
-    use yaml_rust2::{Yaml, YamlLoader};
 
     use crate::config::{
         AutoDiscoveryConfig, Depsfile, DepsfileType, DotnetConfig, FlutterConfig, GoConfig,
@@ -614,16 +638,38 @@ mod tests {
         let root = PathInfo::new(dir.path(), "")?;
         let path = dir.path().join("config.yaml");
 
-        for content in [
-            "global_dependencies:\n  - regex: '('\n",
-            "global_dependencies:\n  - {foo: bar}\n",
-            "global_dependencies: shared\n",
+        for (content, error) in [
+            ("global_dependencies:\n  - regex: '('\n", "invalid regex"),
+            (
+                "global_dependencies:\n  - {foo: bar}\n",
+                "unknown key 'foo'",
+            ),
+            ("global_dependencies: shared\n", "expected a list"),
+            (
+                "global_dependecies: [shared]\n",
+                "unknown key 'global_dependecies'",
+            ),
+            (
+                "auto_discovery: {rust: {}}\n",
+                "auto_discovery: unknown key 'rust'",
+            ),
+            (
+                "auto_discovery: {go: {package_prefixes: foo/bar}}\n",
+                "auto_discovery.go.package_prefixes: expected a list of strings",
+            ),
+            (
+                "auto_discovery: {go: {package_prefixes: ['']}}\n",
+                "entries must not be empty",
+            ),
+            (
+                "auto_discovery: {dotnet: {namespaces: []}}\n",
+                "unknown key 'namespaces'",
+            ),
         ] {
             create_file(dir.path(), "config.yaml", content)?;
-            assert!(
-                Config::new(path.to_str().unwrap(), &root).is_err(),
-                "{content}"
-            );
+            let err = Config::new(path.to_str().unwrap(), &root).unwrap_err();
+            let message = format!("{err:#}");
+            assert!(message.contains(error), "{content}: {message}");
         }
         Ok(())
     }
@@ -674,10 +720,51 @@ global_dependencies:
     }
 
     #[test]
-    fn load_depsfile_empty() {
-        let depsfile = Depsfile::depsfile_from_yaml(Yaml::from_str(""), "/tmp/some/where", "/tmp");
+    fn load_depsfile_empty() -> Result<()> {
+        let dir = tmp()?;
+        for content in ["", "# only a comment\n", "dependencies:\nlanguages: []\n"] {
+            create_file(dir.path(), "Depsfile", content)?;
+            let depsfile =
+                Depsfile::load(DepsfileType::Depsfile, dir.path().join("Depsfile"), "/tmp")?;
+            assert!(depsfile.dependencies.is_empty() && depsfile.languages.is_empty());
+        }
+        Ok(())
+    }
 
-        assert!(depsfile.is_ok());
+    #[test]
+    fn load_depsfile_invalid() -> Result<()> {
+        let dir = tmp()?;
+        let path = dir.path().join("Depsfile");
+
+        for (content, error) in [
+            ("dependecies: [../lib]", "unknown key 'dependecies'"),
+            ("[../lib]", "Depsfile: expected a mapping"),
+            ("dependencies: ../lib", "dependencies: expected a list"),
+            (
+                "dependencies: ['']",
+                "dependencies[0]: path must not be empty",
+            ),
+            (
+                "dependencies: [{regex: '('}]",
+                "dependencies[0]: invalid regex",
+            ),
+            ("dependencies: [{regex: 1}]", "'regex' must be a string"),
+            ("dependencies: [{invalid: 252}]", "unknown key 'invalid'"),
+            (
+                "dependencies: [1]",
+                "expected a path or a mapping with 'regex'",
+            ),
+            ("languages: [go, rustt]", "unknown language 'rustt'"),
+            ("languages: go", "languages: expected a list of strings"),
+        ] {
+            create_file(dir.path(), "Depsfile", content)?;
+            let err = Depsfile::load(DepsfileType::Depsfile, &path, "/tmp").unwrap_err();
+            let message = format!("{err:#}");
+
+            assert!(message.contains(&path.display().to_string()), "{message}");
+            assert!(message.contains(error), "{content}: {message}");
+        }
+        Ok(())
     }
 
     #[test]
@@ -697,9 +784,6 @@ dependencies:
   - /Dockerfile
   - .editorconfig
   - regex: '\.proto$'
-
-  # this one is invalid:
-  - invalid: 252
 "#,
         )?;
 
@@ -725,14 +809,6 @@ dependencies:
         assert!(depsfile.dependencies[3].is_match("/tmp/some/random/place/file.proto"));
 
         Ok(())
-    }
-
-    #[test]
-    fn load_config_no_dependencies() {
-        let mut docs = YamlLoader::load_from_str("spec:").unwrap();
-        let config = Depsfile::depsfile_from_yaml(docs.remove(0), "/tmp/some/where", "/tmp");
-
-        assert!(config.is_ok());
     }
 
     #[test]

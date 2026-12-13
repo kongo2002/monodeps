@@ -116,7 +116,8 @@ that is built and deployed in CI/CD.
 
 The `Depsfile` is expected in the root directory of a single service/deployment.
 All components of the file are optional, meaning an empty file can work as well,
-consequently fully depending on monodeps' auto-discovery capabilities.
+consequently fully depending on monodeps' auto-discovery capabilities. An
+invalid file (e.g. unknown keys or languages, invalid regexes) fails the run.
 
 ```yaml
 # Following you can list directories of other services or files this particular
@@ -161,9 +162,9 @@ transitively. A dependency refers to another service if
 
 The global configuration file, `.monodeps.yaml`, is by default expected in the
 current working directory, regardless of `--target`. Use `--config` to point to
-a different location. The file is optional, an invalid one fails the run. It
-allows to configure a few additional aspects of monodeps. Paths in it are
-resolved from the target directory:
+a different location. The file is optional, an invalid one (including unknown
+keys) fails the run. It allows to configure a few additional aspects of
+monodeps. Paths in it are resolved from the target directory:
 
 ```yaml
 # You can specify a list of "global" dependencies that means a change to any of

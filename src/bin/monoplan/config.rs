@@ -3,10 +3,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use monodeps::config::DepsfileType;
-use monodeps::utils::load_yaml;
+use monodeps::utils::{key_str, load_yaml, mapping, str_list};
 use regex::Regex;
 use yaml_rust2::Yaml;
-use yaml_rust2::yaml::Hash;
 
 use crate::render;
 
@@ -282,47 +281,6 @@ fn parse_duration(input: &str) -> Option<Duration> {
 }
 
 // an empty `allowed` accepts any key
-fn mapping<'a>(yaml: &'a Yaml, what: &str, allowed: &[&str]) -> Result<&'a Hash> {
-    let hash = yaml
-        .as_hash()
-        .ok_or_else(|| anyhow!("{what}: expected a mapping"))?;
-
-    if !allowed.is_empty() {
-        for key in hash.keys() {
-            let key = key_str(key, what)?;
-            if !allowed.contains(&key.as_str()) {
-                bail!(
-                    "{what}: unknown key '{key}' [supported: {}]",
-                    allowed.join(", ")
-                );
-            }
-        }
-    }
-
-    Ok(hash)
-}
-
-fn key_str(key: &Yaml, what: &str) -> Result<String> {
-    key.as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| anyhow!("{what}: keys must be strings"))
-}
-
-fn str_list(yaml: &Yaml, what: &str) -> Result<Vec<String>> {
-    match yaml {
-        Yaml::BadValue | Yaml::Null => Ok(Vec::new()),
-        Yaml::Array(items) => items
-            .iter()
-            .map(|item| {
-                item.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| anyhow!("{what}: expected a list of strings"))
-            })
-            .collect(),
-        _ => bail!("{what}: expected a list of strings"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
