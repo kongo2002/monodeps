@@ -253,6 +253,15 @@ impl DepPattern {
         }
     }
 
+    /// The directory everything a glob or regex matches lies below, `None` for plain paths.
+    pub(crate) fn search_root(&self) -> Option<&str> {
+        match &self.pattern {
+            Some(Pattern::Glob { literal_dir, .. }) => Some(literal_dir),
+            Some(Pattern::Regex(_)) => Some(&self.raw.canonicalized),
+            None => None,
+        }
+    }
+
     /// Identifies the pattern including the root it is resolved against.
     pub(crate) fn key(&self) -> String {
         match &self.pattern {

@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Mutex;
 
 use crate::config::DepPattern;
 use crate::context::Context;
-use crate::path::PathInfo;
-use crate::peer::PeerMatcher;
+use crate::path::{PathInfo, is_within};
+use crate::peer::{PeerMatcher, walk};
 use crate::service::{BuildTrigger, Service};
 use anyhow::{Result, anyhow};
 
@@ -242,6 +243,92 @@ pub fn peer_edges<'a>(services: &[&'a Service]) -> Result<Vec<PeerEdge<'a>>> {
     }
 
     Ok(edges)
+}
+
+/// All edges of services using inputs owned by other services without depending on those
+/// services as a whole (e.g. referenced C# projects or buf inputs), i.e. the auto-dependencies
+/// left out by `peer_edges`. `dependency` is every service owning a file the pattern matches.
+pub fn input_edges<'a>(services: &[&'a Service]) -> Vec<PeerEdge<'a>> {
+    let by_dir: HashMap<&str, &Service> = services
+        .iter()
+        .map(|svc| (svc.path.canonicalized.as_str(), *svc))
+        .collect();
+    let mut owners_of: HashMap<String, Vec<&Service>> = HashMap::new();
+    let mut edges = Vec::new();
+
+    for dependent in services {
+        for auto in dependent
+            .auto_dependencies
+            .iter()
+            .filter(|auto| !auto.includes_owning_service())
+        {
+            let pattern = &auto.pattern;
+            let owners = owners_of
+                .entry(pattern.key())
+                .or_insert_with(|| pattern_owners(pattern, services, &by_dir));
+            for dependency in owners.iter() {
+                if dependency.path.canonicalized != dependent.path.canonicalized {
+                    edges.push(PeerEdge {
+                        dependent,
+                        pattern,
+                        dependency,
+                    });
+                }
+            }
+        }
+    }
+
+    edges
+}
+
+/// The services owning any file `pattern` matches.
+fn pattern_owners<'a>(
+    pattern: &DepPattern,
+    services: &[&'a Service],
+    by_dir: &HashMap<&str, &'a Service>,
+) -> Vec<&'a Service> {
+    let owner = |path: &str| {
+        Path::new(path)
+            .ancestors()
+            .find_map(|dir| dir.to_str().and_then(|dir| by_dir.get(dir)).copied())
+    };
+
+    let mut owners: Vec<&Service> = match pattern.search_root() {
+        None => {
+            let path = pattern.as_ref().to_str().unwrap_or_default();
+            // a plain directory covers the services nested in it, too
+            owner(path)
+                .into_iter()
+                .chain(
+                    services
+                        .iter()
+                        .filter(|svc| is_within(&svc.path.canonicalized, path))
+                        .copied(),
+                )
+                .collect()
+        }
+        Some(root) => {
+            let found = Mutex::new(Vec::new());
+            walk(&[root], true, |file| {
+                if pattern.is_match(file)
+                    && let Some(svc) = owner(file)
+                {
+                    found
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(svc);
+                }
+                false
+            });
+            found
+                .into_inner()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+    };
+
+    owners.sort_by(|a, b| a.path.canonicalized.cmp(&b.path.canonicalized));
+    owners.dedup_by(|a, b| a.path.canonicalized == b.path.canonicalized);
+    owners
 }
 
 fn service_has_dependency<'a>(

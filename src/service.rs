@@ -1177,6 +1177,55 @@ mod tests {
     }
 
     #[test]
+    fn input_edges_of_referenced_projects() -> Result<()> {
+        let dir = tempfile::Builder::default().prefix("mdtest").tempdir()?;
+        let root = dir.path();
+        let files = [
+            ("consumer/Depsfile", ""),
+            (
+                "consumer/App.csproj",
+                r#"<Project><ItemGroup><ProjectReference Include="../provider/Api/Api.csproj" /></ItemGroup></Project>"#,
+            ),
+            ("provider/Depsfile", ""),
+            (
+                "provider/Api/Api.csproj",
+                r#"<Project><ItemGroup><Content Include="../../shared/data/*.json" /></ItemGroup></Project>"#,
+            ),
+            ("shared/Depsfile", ""),
+            ("shared/data/seed.json", ""),
+            ("unrelated/Depsfile", ""),
+            ("unrelated/data/seed.txt", ""),
+        ];
+        for (file, content) in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(path, content)?;
+        }
+
+        let opts = mk_opts(root.to_str().unwrap())?;
+        let services = Service::discover(&opts)?;
+        let all: Vec<_> = services.iter().collect();
+        let dependencies_of = |edges: Vec<dependency::PeerEdge>| {
+            let mut names: Vec<_> = edges
+                .iter()
+                .filter(|edge| edge.dependent.path.canonicalized.ends_with("/consumer"))
+                .map(|edge| edge.dependency.path.relative_to(&opts.target))
+                .collect();
+            names.sort();
+            names.dedup();
+            names
+        };
+
+        assert!(dependencies_of(dependency::peer_edges(&all)?).is_empty());
+        assert_eq!(
+            vec!["./provider", "./shared"],
+            dependencies_of(dependency::input_edges(&all))
+        );
+
+        Ok(())
+    }
+
+    #[test]
     fn owning_service_nested_path() -> Result<()> {
         let (opts, services) = peer_services()?;
         let root = &opts.target.canonicalized;

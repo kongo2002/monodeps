@@ -11,6 +11,7 @@ pub fn calculate(opts: &Context) -> Result<()> {
     let uniques = unique_service_names(services);
     let all: Vec<_> = uniques.values().collect();
     let edges = dependency::peer_edges(&all)?;
+    let input_edges = dependency::input_edges(&all);
     let idents: HashMap<&str, &ServiceIdent> = uniques
         .iter()
         .map(|(ident, svc)| (svc.path.canonicalized.as_str(), ident))
@@ -32,6 +33,17 @@ pub fn calculate(opts: &Context) -> Result<()> {
             let dependency = idents[edge.dependency.path.canonicalized.as_str()];
             if seen.insert(&dependency.id) {
                 println!("  {} -> {};", ident.id, dependency.id);
+            }
+        }
+
+        // the service uses inputs of these but is not rebuilt along with the whole service
+        for edge in input_edges
+            .iter()
+            .filter(|edge| edge.dependent.path.canonicalized == svc.path.canonicalized)
+        {
+            let dependency = idents[edge.dependency.path.canonicalized.as_str()];
+            if seen.insert(&dependency.id) {
+                println!("  {} -> {} [style=dashed];", ident.id, dependency.id);
             }
         }
         println!();

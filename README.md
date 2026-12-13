@@ -109,6 +109,9 @@ monodeps [OPERATION] [OPTIONS]
 Run `monodeps --help` for all options, e.g. `--output` or `--verbose` to show
 what triggered each build.
 
+In the `graph` output, dashed edges point to services whose inputs (buf inputs or
+C# project references) a service uses without depending on the whole service.
+
 
 ## Configuration
 

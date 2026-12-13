@@ -126,7 +126,7 @@ impl<'a> PeerMatcher<'a> {
         let found = Mutex::new(found);
         let remaining = AtomicUsize::new(pending);
 
-        walk(&minimal(roots), |path| {
+        walk(&minimal(roots), false, |path| {
             let ids: Vec<_> = self.matching_ids(path).filter(|id| active(*id)).collect();
             if ids.is_empty() {
                 return false;
@@ -188,8 +188,8 @@ fn minimal(roots: HashSet<&str>) -> Vec<&str> {
         .collect()
 }
 
-/// Walk all directories below `roots` in parallel until `visit` returns `true`.
-fn walk<F>(roots: &[&str], visit: F)
+/// Walk all directories (or files) below `roots` in parallel until `visit` returns `true`.
+pub(crate) fn walk<F>(roots: &[&str], files: bool, visit: F)
 where
     F: Fn(&str) -> bool + Sync,
 {
@@ -217,7 +217,10 @@ where
                 let Some(path) = entry
                     .as_ref()
                     .ok()
-                    .filter(|e| e.file_type().is_some_and(|t| t.is_dir()))
+                    .filter(|e| {
+                        e.file_type()
+                            .is_some_and(|t| if files { t.is_file() } else { t.is_dir() })
+                    })
                     .and_then(|e| e.path().to_str())
                 else {
                     return WalkState::Continue;
