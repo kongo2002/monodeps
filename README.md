@@ -134,7 +134,8 @@ dependencies:
   # paths containing `*` or `?` are glob patterns, resolved the same way as
   # paths above (`**` matches any number of directories):
   - /services/**/*.proto
-  # alternatively you can also specify a regex:
+  # alternatively you can also specify a regex, matched against paths relative
+  # to the repository root (or the `--target` directory), e.g. `shared/api.proto`:
   - regex: '\.proto$'
 
 # Optionally you can restrict the auto-discovery of dependencies to the listed

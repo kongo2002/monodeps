@@ -118,15 +118,6 @@ enum Pattern {
     Regex(Regex),
 }
 
-impl Pattern {
-    fn is_match(&self, path: &str) -> bool {
-        match self {
-            Pattern::Glob(glob) => glob.is_match(path),
-            Pattern::Regex(regex) => regex.is_match(path),
-        }
-    }
-}
-
 impl DepPattern {
     /// Creates a new `DepPattern` given the `dependency` path (often a relative path) and the
     /// `root_dir`, the `dependency` is relative to. The `dependency` however can also be a
@@ -166,8 +157,8 @@ impl DepPattern {
         Ok(Self { raw, pattern: None })
     }
 
-    /// Creates a new `DepPattern` given a regular expression and the
-    /// `root_dir`, the `dependency` is relative to.
+    /// Creates a new `DepPattern` given a regular expression that is matched against paths
+    /// relative to `root_dir`.
     pub fn regex<P>(regex: &str, root_dir: P) -> Result<Self>
     where
         P: AsRef<Path>,
@@ -182,16 +173,26 @@ impl DepPattern {
         match &self.pattern {
             // like plain paths, a glob matching a directory covers all of its contents
             Some(Pattern::Glob(glob)) => Path::new(path).ancestors().any(|p| glob.is_match(p)),
-            Some(patt) => patt.is_match(path),
+            Some(Pattern::Regex(regex)) => self.regex_match(regex, path),
             None => is_within(path, &self.raw.canonicalized),
         }
     }
 
     pub fn is_matched_by(&self, path: &str) -> bool {
         match &self.pattern {
-            Some(patt) => patt.is_match(path),
+            Some(Pattern::Glob(glob)) => glob.is_match(path),
+            Some(Pattern::Regex(regex)) => self.regex_match(regex, path),
             None => is_within(&self.raw.canonicalized, path),
         }
+    }
+
+    // the absolute location of the checkout must not influence the match
+    fn regex_match(&self, regex: &Regex, path: &str) -> bool {
+        Path::new(path)
+            .strip_prefix(&self.raw.canonicalized)
+            .ok()
+            .and_then(Path::to_str)
+            .is_some_and(|relative| regex.is_match(relative))
     }
 
     pub fn is_child_of(&self, canonicalized_path: &str) -> bool {
@@ -444,7 +445,7 @@ where
             DepPattern::new(str, current_dir)
         }
     } else if let Some(str) = yaml["regex"].as_str() {
-        DepPattern::regex(str, current_dir)
+        DepPattern::regex(str, root_dir)
     } else {
         Err(anyhow!("expecting string or 'regex' property"))
     }
@@ -640,7 +641,7 @@ dependencies:
         );
 
         // `.proto$`
-        assert!(depsfile.dependencies[3].is_match("some/random/place/file.proto"));
+        assert!(depsfile.dependencies[3].is_match("/tmp/some/random/place/file.proto"));
 
         Ok(())
     }
@@ -715,14 +716,25 @@ dependencies:
 
     #[test]
     fn dep_pattern_regex() {
-        let pat = DepPattern::regex("\\.proto$", ".").unwrap();
+        let pat = DepPattern::regex("\\.proto$", "/builds/repo").unwrap();
 
-        assert!(pat.is_match("./domains/foo/services/file.proto"));
-        assert!(!pat.is_match("./domains/foo/services/proto"));
-        assert!(!pat.is_match("./domains/foo/services/file.proto/foo"));
+        assert!(pat.is_match("/builds/repo/domains/foo/services/file.proto"));
+        assert!(!pat.is_match("/builds/repo/domains/foo/services/proto"));
+        assert!(!pat.is_match("/builds/repo/domains/foo/services/file.proto/foo"));
 
-        assert!(pat.is_matched_by("./domains/foo/services/file.proto"));
-        assert!(!pat.is_child_of("./domains/foo/services/file.proto"));
+        assert!(pat.is_matched_by("/builds/repo/domains/foo/services/file.proto"));
+        assert!(!pat.is_child_of("/builds/repo/domains/foo/services/file.proto"));
+    }
+
+    #[test]
+    fn dep_pattern_regex_relative_to_root() {
+        let anchored = DepPattern::regex("^shared/", "/builds/repo").unwrap();
+        assert!(anchored.is_match("/builds/repo/shared/api.proto"));
+        assert!(!anchored.is_match("/builds/repo/app/shared/api.proto"));
+
+        let checkout = DepPattern::regex("builds", "/builds/repo").unwrap();
+        assert!(!checkout.is_match("/builds/repo/README.md"));
+        assert!(!checkout.is_match("/other/builds/README.md"));
     }
 
     #[test]
