@@ -161,7 +161,7 @@ where
         .into_iter()
         .map(|svc| service_loc(svc, opts))
         .collect();
-    write_services(&mut w, "Services (transitive):", &mut transitive)?;
+    write_services(&mut w, "Services (depends on):", &mut transitive)?;
     write_services(&mut w, "Services (inputs):", &mut inputs)?;
 
     Ok(())
@@ -379,7 +379,7 @@ mod tests {
         assert!(output.contains("Service: ./service\n"), "{output}");
         assert!(output.contains("  - ./lib-a/src -> ./lib-a\n"), "{output}");
         assert!(
-            output.contains("Services (transitive):\n  - ./lib-a\n  - ./lib-b\n"),
+            output.contains("Services (depends on):\n  - ./lib-a\n  - ./lib-b\n"),
             "{output}"
         );
         Ok(())
@@ -440,7 +440,7 @@ mod tests {
             output.contains("  - ./api/api.proto [buf] ~> ./api\n"),
             "{output}"
         );
-        assert!(!output.contains("Services (transitive)"), "{output}");
+        assert!(!output.contains("Services (depends on)"), "{output}");
         assert!(
             output.contains("Services (inputs):\n  - ./api\n"),
             "{output}"
