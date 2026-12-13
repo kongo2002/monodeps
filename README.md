@@ -109,8 +109,10 @@ monodeps [OPERATION] [OPTIONS]
 Run `monodeps --help` for all options, e.g. `--output` or `--verbose` to show
 what triggered each build.
 
-In the `graph` output, dashed edges point to services whose inputs (buf inputs or
-C# project references) a service uses without depending on the whole service.
+Some dependencies (buf inputs and C# project references) cover inputs owned by
+other services without depending on these services as a whole. `validate` marks
+them with `~>` (`->` for whole services) and lists their owners under
+`Services (inputs)`, `graph` shows them as dashed edges.
 
 
 ## Configuration

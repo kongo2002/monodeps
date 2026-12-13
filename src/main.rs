@@ -76,7 +76,7 @@ where
 /// Run the 'validate' operation of monodeps.
 ///
 /// It will discover the service owning the given path and print all its dependencies, including
-/// the services it depends on directly or transitively.
+/// the services it depends on directly or transitively and the services whose inputs it uses.
 fn validate(service_path: &str, opts: Opts) {
     if let Err(err) = write_validation(std::io::stdout(), service_path, &opts) {
         eprintln!("failed to validate service dependencies: {err:#}");
@@ -101,14 +101,16 @@ where
     let all: Vec<_> = services.values().collect();
     let edges = dependency::peer_edges(&all)?;
 
-    let peers_of = |dep: &DepPattern| -> Vec<Cow<str>> {
+    let input_edges = dependency::input_edges(&all);
+
+    let services_of = |edges: &[dependency::PeerEdge], dep: &DepPattern| -> Vec<String> {
         let mut peers: Vec<_> = edges
             .iter()
             .filter(|edge| {
                 edge.dependent.path.canonicalized == service.path.canonicalized
                     && std::ptr::eq(edge.pattern, dep)
             })
-            .map(|edge| service_loc(edge.dependency, opts))
+            .map(|edge| service_loc(edge.dependency, opts).into_owned())
             .collect();
         peers.sort();
         peers.dedup();
@@ -120,7 +122,7 @@ where
     if !service.depsfile.dependencies.is_empty() {
         writeln!(w, "Dependencies (configured):")?;
         for dep in &service.depsfile.dependencies {
-            write_dependency(&mut w, dep, None, &peers_of(dep), opts)?;
+            write_dependency(&mut w, dep, None, PEER, &services_of(&edges, dep), opts)?;
         }
     }
 
@@ -128,42 +130,70 @@ where
         writeln!(w, "Dependencies (auto-discovered):")?;
         for auto in &service.auto_dependencies {
             let pattern = &auto.pattern;
-            let peers = if auto.includes_owning_service() {
-                peers_of(pattern)
+            let (arrow, services) = if auto.includes_owning_service() {
+                (PEER, services_of(&edges, pattern))
             } else {
-                Vec::new()
+                (INPUTS, services_of(&input_edges, pattern))
             };
-            write_dependency(&mut w, pattern, Some(auto.language), &peers, opts)?;
+            write_dependency(&mut w, pattern, Some(auto.language), arrow, &services, opts)?;
         }
     }
 
     if !opts.context.config.global_dependencies.is_empty() {
         writeln!(w, "Dependencies (global):")?;
         for dep in &opts.context.config.global_dependencies {
-            write_dependency(&mut w, dep, None, &[], opts)?;
+            write_dependency(&mut w, dep, None, PEER, &[], opts)?;
         }
     }
 
-    let mut transitive: Vec<_> = dependency::service_dependencies(&edges, service)
+    let transitive = dependency::service_dependencies(&edges, service);
+    let mut inputs: Vec<_> = input_edges
+        .iter()
+        .filter(|edge| {
+            edge.dependent.path.canonicalized == service.path.canonicalized
+                && !transitive
+                    .iter()
+                    .any(|svc| svc.path.canonicalized == edge.dependency.path.canonicalized)
+        })
+        .map(|edge| service_loc(edge.dependency, opts))
+        .collect();
+    let mut transitive: Vec<_> = transitive
         .into_iter()
         .map(|svc| service_loc(svc, opts))
         .collect();
-    if !transitive.is_empty() {
-        transitive.sort();
-        writeln!(w, "Services (transitive):")?;
-        for svc in transitive {
-            writeln!(w, "  - {svc}")?;
-        }
-    }
+    write_services(&mut w, "Services (transitive):", &mut transitive)?;
+    write_services(&mut w, "Services (inputs):", &mut inputs)?;
 
     Ok(())
 }
+
+fn write_services<W>(w: &mut W, header: &str, services: &mut Vec<Cow<str>>) -> Result<()>
+where
+    W: Write,
+{
+    if services.is_empty() {
+        return Ok(());
+    }
+    services.sort();
+    services.dedup();
+    writeln!(w, "{header}")?;
+    for svc in services.iter() {
+        writeln!(w, "  - {svc}")?;
+    }
+    Ok(())
+}
+
+/// The dependency makes the service depend on the whole services it points to.
+const PEER: &str = "->";
+/// The dependency covers inputs owned by the services it points to, not the whole services.
+const INPUTS: &str = "~>";
 
 fn write_dependency<W>(
     w: &mut W,
     dep: &DepPattern,
     language: Option<Language>,
-    peers: &[Cow<str>],
+    arrow: &str,
+    services: &[String],
     opts: &Opts,
 ) -> std::io::Result<()>
 where
@@ -175,8 +205,8 @@ where
     if let Some(language) = language {
         write!(w, " [{language}]")?;
     }
-    if !peers.is_empty() {
-        write!(w, " -> {}", peers.join(", "))?;
+    if !services.is_empty() {
+        write!(w, " {arrow} {}", services.join(", "))?;
     }
 
     writeln!(w)
@@ -406,8 +436,15 @@ mod tests {
         write_validation(&mut output, "consumer", &opts)?;
 
         let output = String::from_utf8(output)?;
-        assert!(output.contains("  - ./api/api.proto [buf]\n"), "{output}");
+        assert!(
+            output.contains("  - ./api/api.proto [buf] ~> ./api\n"),
+            "{output}"
+        );
         assert!(!output.contains("Services (transitive)"), "{output}");
+        assert!(
+            output.contains("Services (inputs):\n  - ./api\n"),
+            "{output}"
+        );
         Ok(())
     }
 
