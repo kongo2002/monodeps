@@ -33,9 +33,18 @@ impl LanguageAnalyzer for GoAnalyzer {
             collected_imports.extend(find_imports(lines, &config.config.auto_discovery.go)?);
         }
 
+        let root = &config.target.canonicalized;
         Ok(collected_imports
             .into_iter()
-            .flat_map(|import| DepPattern::plain(&import, &config.target.canonicalized))
+            .flat_map(|import| {
+                if import.is_empty() {
+                    // the module's root package consists of the top-level files only, not of
+                    // the whole repository
+                    DepPattern::new("*.go", root)
+                } else {
+                    DepPattern::plain(&import, root)
+                }
+            })
             .collect())
     }
 }
@@ -86,26 +95,22 @@ where
     Ok(imports)
 }
 
+/// The import's path relative to the module root, empty for the root package itself.
 fn extract_from_line(line: &str, config: &GoConfig) -> Option<String> {
     let parts: Vec<_> = line.splitn(3, "\"").collect();
     if parts.len() != 3 {
         return None;
     }
 
-    let import = parts[1].to_string();
-    config
-        .package_prefixes
-        .iter()
-        .flat_map(|module_prefix| {
-            if import.starts_with(module_prefix) {
-                let stripped = import.trim_start_matches(module_prefix).trim_matches('/');
-                Some(stripped)
-            } else {
-                None
-            }
-        })
-        .next()
-        .map(String::from)
+    let import = parts[1];
+    config.package_prefixes.iter().find_map(|module_prefix| {
+        let rest = import.strip_prefix(module_prefix.trim_end_matches('/'))?;
+        if rest.is_empty() {
+            Some(String::new())
+        } else {
+            rest.strip_prefix('/').map(String::from)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -153,6 +158,28 @@ mod tests {
         .unwrap();
 
         assert_eq!(imports, vec!["pkg/some", "pkg/retry"]);
+    }
+
+    #[test]
+    fn imports_respect_path_boundaries() {
+        let lines = [
+            "import (",
+            "\t\"dev.azure.com/foo/barbaz/pkg\"",
+            "\t\"dev.azure.com/foo/bar\"",
+            "\t\"dev.azure.com/foo/bar/pkg/some\"",
+            ")",
+        ];
+        for prefix in ["dev.azure.com/foo/bar", "dev.azure.com/foo/bar/"] {
+            let imports = find_imports(
+                lines.iter().map(|line| line.to_string()),
+                &crate::config::GoConfig {
+                    package_prefixes: vec![String::from(prefix)],
+                },
+            )
+            .unwrap();
+
+            assert_eq!(imports, vec!["", "pkg/some"], "{prefix}");
+        }
     }
 
     #[test]
