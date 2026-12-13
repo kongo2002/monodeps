@@ -342,8 +342,10 @@ deploy-dev ./svc:
 
 - A template with `if: <job>` is skipped for services without that job
   planned, e.g. frontends without a publish step. `needs` then points to the
-  previous rendered template, or is `[]` if there is none, so failures of
-  other services in earlier stages do not block it.
+  previous rendered template; without one, to the last templates of the
+  service's jobs rendered before (in the order of `jobs`, which has to match
+  the stage order), or `[]`. That way failures of other services in earlier
+  stages do not block it.
 - Templates can use the variables, e.g. `tags: [$AGENTS_CI]`.
 - `MONOPLAN_JOB_<NAME>` tells whether a job is planned for the service, even
   when it is not rendered via `--job`, e.g. to gate steps in `ci` on `cd`. It

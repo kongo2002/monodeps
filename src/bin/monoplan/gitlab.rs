@@ -45,6 +45,8 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                 .collect(),
         );
 
+        // the last rendered template of each of the service's jobs so far
+        let mut service_chains: Vec<String> = Vec::new();
         for job in render::service_jobs(service, plan, &rendered)? {
             let default_template = [Template {
                 name: format!(".{job}"),
@@ -70,13 +72,15 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                 let name = format!("{} {}", &template.name[1..], service.path);
                 let mut definition = Hash::new();
                 definition.insert(text("extends"), text(&template.name));
-                match previous {
+                match &previous {
                     Some(previous) => {
-                        definition.insert(text("needs"), Yaml::Array(vec![text(&previous)]));
+                        definition.insert(text("needs"), Yaml::Array(vec![text(previous)]));
                     }
-                    // stage ordering would wait for, and fail with, earlier stage jobs of other services
+                    // stage ordering would wait for, and fail with, earlier stage jobs of other
+                    // services, so only the service's own earlier jobs are awaited
                     None if skipped => {
-                        definition.insert(text("needs"), Yaml::Array(vec![]));
+                        let needs = service_chains.iter().map(|name| text(name)).collect();
+                        definition.insert(text("needs"), Yaml::Array(needs));
                     }
                     None => {}
                 }
@@ -91,6 +95,7 @@ pub fn render(plan: &Plan, config: &PlanConfig, jobs: &[String]) -> Result<Strin
                 previous = Some(name);
                 any_rendered = true;
             }
+            service_chains.extend(previous);
         }
     }
 
@@ -208,6 +213,7 @@ mod tests {
                 {"path": "./a", "jobs": ["ci", "cd", "publish"], "metadata": {"agents": {"ci": "lg", "max-size": 2}}},
                 {"path": "./b", "jobs": ["ci"], "metadata": {}},
                 {"path": "./c", "jobs": ["cd"], "metadata": {}},
+                {"path": "./d", "jobs": ["ci", "cd"], "metadata": {}},
             ]),
         )?;
 
@@ -232,6 +238,13 @@ deploy-dev ./c:
   extends: .deploy-dev
   needs: []
   variables: {SERVICE_PATH: ./c, MONOPLAN_JOB_CI: "false", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "false"}
+ci ./d:
+  extends: .ci
+  variables: {SERVICE_PATH: ./d, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "false"}
+deploy-dev ./d:
+  extends: .deploy-dev
+  needs: [ci ./d]
+  variables: {SERVICE_PATH: ./d, MONOPLAN_JOB_CI: "true", MONOPLAN_JOB_CD: "true", MONOPLAN_JOB_PUBLISH: "false"}
 "#,
             &render(&full, &config, &[])?,
         )?;
