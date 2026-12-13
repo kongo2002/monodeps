@@ -128,12 +128,13 @@ enum Pattern {
     Regex(Regex),
 }
 
-/// How a `DepPattern` relates to the contents of a directory, judged by paths alone.
+/// Whether a `DepPattern` refers to a directory, i.e. to the directory itself, one of its
+/// ancestors or a directory below it. Matching existing files does not count.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Scope<'a> {
     Matches,
     Disjoint,
-    /// Decided only by the entries below the given directory.
+    /// Decided only by the directories below the given one.
     Search(&'a str),
 }
 
@@ -222,7 +223,8 @@ impl DepPattern {
         match &self.pattern {
             None => {
                 let plain = &self.raw.canonicalized;
-                if is_within(plain, dir) || is_within(dir, plain) {
+                // a missing path may still be a directory, err on the side of rebuilding
+                if is_within(dir, plain) || (is_within(plain, dir) && !Path::new(plain).is_file()) {
                     Scope::Matches
                 } else {
                     Scope::Disjoint
@@ -889,8 +891,15 @@ dependencies:
 
         let plain = DepPattern::new("../shared", "/repo/app").unwrap();
         assert_eq!(Scope::Matches, plain.scope("/repo/shared/a"));
-        assert_eq!(Scope::Matches, plain.scope("/repo"));
         assert_eq!(Scope::Disjoint, plain.scope("/repo/shared-a"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("file"), "").unwrap();
+        let inner_dir = DepPattern::new("sub", root).unwrap();
+        assert_eq!(Scope::Matches, inner_dir.scope(root));
+        let inner_file = DepPattern::new("file", root).unwrap();
+        assert_eq!(Scope::Disjoint, inner_file.scope(root));
     }
 
     #[test]

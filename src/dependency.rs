@@ -350,14 +350,18 @@ mod tests {
             ("common/x", ""),
             ("lib/Depsfile", "dependencies: [../common]"),
             ("lib/a.go", ""),
+            ("lib/sub/b.go", ""),
             ("lib/.config/c.yaml", ""),
             ("lib/dist/out.js", ""),
-            ("glob-go/Depsfile", "dependencies: ['../lib/*.go']"),
-            ("glob-rs/Depsfile", "dependencies: ['../lib/*.rs']"),
+            ("file/Depsfile", "dependencies: ['../lib/a.go']"),
+            ("subdir/Depsfile", "dependencies: ['../lib/sub']"),
+            ("glob-go/Depsfile", "dependencies: ['../lib/**/*.go']"),
+            ("glob-dir/Depsfile", "dependencies: ['../lib/s*']"),
             ("broad/Depsfile", "dependencies: ['/**/*.go']"),
             ("regex/Depsfile", "dependencies: [{regex: '^lib/.*\\.go$'}]"),
-            ("hidden/Depsfile", "dependencies: ['../lib/.config/*.yaml']"),
-            ("ignored/Depsfile", "dependencies: ['../lib/dist/*.js']"),
+            ("regex-dir/Depsfile", "dependencies: [{regex: '^lib/sub$'}]"),
+            ("hidden/Depsfile", "dependencies: ['../lib/.conf*']"),
+            ("ignored/Depsfile", "dependencies: ['../lib/di*']"),
             ("shared/a/Depsfile", "dependencies: [../../common]"),
             ("dir/Depsfile", "dependencies: [../shared]"),
         ];
@@ -382,13 +386,13 @@ mod tests {
 
         assert_eq!(
             vec![
-                "./broad",
                 "./dir",
-                "./glob-go",
+                "./glob-dir",
                 "./hidden",
                 "./lib",
-                "./regex",
-                "./shared/a"
+                "./regex-dir",
+                "./shared/a",
+                "./subdir"
             ],
             triggered
         );

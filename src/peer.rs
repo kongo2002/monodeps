@@ -12,7 +12,8 @@ use crate::config::{DepPattern, Scope};
 use crate::path::is_within;
 
 /// Decides which dependency patterns refer to which services, i.e. match a service directory,
-/// one of its ancestors or anything below it.
+/// one of its ancestors or a directory below it. Patterns matching files only, like
+/// `services/.*\.proto`, refer to no service.
 ///
 /// Identical patterns are merged and all of them are compiled into sets once, so every searched
 /// file system entry is matched once regardless of the number of patterns.
@@ -187,7 +188,7 @@ fn minimal(roots: HashSet<&str>) -> Vec<&str> {
         .collect()
 }
 
-/// Walk all entries below `roots` in parallel until `visit` returns `true`.
+/// Walk all directories below `roots` in parallel until `visit` returns `true`.
 fn walk<F>(roots: &[&str], visit: F)
 where
     F: Fn(&str) -> bool + Sync,
@@ -213,7 +214,12 @@ where
             let visit = &visit;
             Box::new(move |entry| {
                 // like discovery, unreadable entries are skipped
-                let Some(path) = entry.as_ref().ok().and_then(|e| e.path().to_str()) else {
+                let Some(path) = entry
+                    .as_ref()
+                    .ok()
+                    .filter(|e| e.file_type().is_some_and(|t| t.is_dir()))
+                    .and_then(|e| e.path().to_str())
+                else {
                     return WalkState::Continue;
                 };
                 if visit(path) {

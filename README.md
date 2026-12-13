@@ -151,11 +151,16 @@ languages:
 ```
 
 A service is also rebuilt whenever a service it depends on is rebuilt,
-transitively. A dependency refers to another service if
-- a path lies inside the service or contains it
-- a glob or regex matches the service directory, one of its parent
-  directories, or any file below it that is not ignored via `.gitignore` or
-  `.ignore` (hidden files included)
+transitively. A dependency refers to another service if it refers to a
+directory, existing files do not count:
+- a path to the service directory, a directory inside it or a directory
+  containing it
+- a glob or regex matching the service directory, one of its parent
+  directories, or any directory below it that is not ignored via `.gitignore`
+  or `.ignore` (hidden directories included)
+
+E.g. `regex: services/.*\.proto` rebuilds the service on changed `.proto`
+files only, not whenever one of the services containing them is rebuilt.
 
 
 ### Global configuration
