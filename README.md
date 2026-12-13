@@ -221,6 +221,7 @@ monoplan plan --base origin/main > plan.json
 - `--job NAME` (repeatable) probes and plans only the given jobs.
 - Neither can be combined with `--state`/`--write-state`.
 - Unresolvable revisions fail; providing the git history is up to the caller.
+- `--base` requires git 2.39 or newer.
 - `.monoplan.yaml` (`--config`) and `.monodeps.yaml` are read from the target
   directory.
 

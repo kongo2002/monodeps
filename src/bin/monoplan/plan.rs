@@ -125,6 +125,7 @@ pub fn run(
     };
 
     let dir = Path::new(&ctx.target.canonicalized);
+    git::ensure_version(dir)?;
     let base = git::rev_parse(dir, rev)?;
     let head = git::rev_parse(dir, "HEAD")?;
     let revs = Some((base.clone(), head.clone()));

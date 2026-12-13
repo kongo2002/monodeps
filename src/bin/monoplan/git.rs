@@ -2,7 +2,42 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
+
+// `patch-id --verbatim`
+const MIN_VERSION: (u32, u32, u32) = (2, 39, 0);
+
+pub fn ensure_version(dir: &Path) -> Result<()> {
+    let output = git(dir, &["version"])?;
+    if !output.status.success() {
+        bail!(
+            "git version failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+
+    let version = String::from_utf8_lossy(&output.stdout);
+    let version = version.trim();
+    let (major, minor, patch) = MIN_VERSION;
+    if parse_version(version)? < MIN_VERSION {
+        bail!("git {major}.{minor}.{patch} or newer required, found '{version}'");
+    }
+    Ok(())
+}
+
+// e.g. "git version 2.39.3 (Apple Git-146)" or "git version 2.45.1.windows.1"
+fn parse_version(output: &str) -> Result<(u32, u32, u32)> {
+    let invalid = || anyhow!("cannot parse git version '{output}'");
+    let mut parts = output
+        .strip_prefix("git version ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .ok_or_else(invalid)?
+        .split('.')
+        .map(|part| part.parse::<u32>().map_err(|_| invalid()));
+
+    let mut next = || parts.next().ok_or_else(invalid)?;
+    Ok((next()?, next()?, next()?))
+}
 
 pub fn rev_parse(dir: &Path, rev: &str) -> Result<String> {
     let output = git(
@@ -146,8 +181,21 @@ fn git(dir: &Path, args: &[&str]) -> Result<Output> {
 mod tests {
     use anyhow::Result;
 
-    use super::{changed_files, patch_id};
+    use super::{changed_files, parse_version, patch_id};
     use crate::plan::tests::{commit_all, git, write_files};
+
+    #[test]
+    fn parse_git_versions() -> Result<()> {
+        assert_eq!((2, 53, 0), parse_version("git version 2.53.0")?);
+        assert_eq!(
+            (2, 39, 3),
+            parse_version("git version 2.39.3 (Apple Git-146)")?
+        );
+        assert_eq!((2, 45, 1), parse_version("git version 2.45.1.windows.1")?);
+        assert!(parse_version("git version 2.39").is_err());
+        assert!(parse_version("version 2.39.0").is_err());
+        Ok(())
+    }
 
     #[test]
     fn diffs_ignore_porcelain_config() -> Result<()> {
