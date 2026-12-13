@@ -326,7 +326,7 @@ pub mod tests {
         })
     }
 
-    fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
         let output = Command::new("git")
             .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
             .args([
@@ -346,7 +346,7 @@ pub mod tests {
         Ok(String::from_utf8(output.stdout)?.trim().to_owned())
     }
 
-    fn commit_all(dir: &Path, message: &str) -> Result<String> {
+    pub fn commit_all(dir: &Path, message: &str) -> Result<String> {
         git(dir, &["add", "-A"])?;
         git(dir, &["commit", "-q", "-m", message])?;
         git(dir, &["rev-parse", "HEAD"])

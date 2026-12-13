@@ -49,7 +49,8 @@ pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<String>> 
     let output = git(
         dir,
         &[
-            "diff",
+            "diff-tree",
+            "-r",
             "--name-only",
             // the owner of a renamed file's old path is affected too
             "--no-renames",
@@ -61,7 +62,7 @@ pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<String>> 
     )?;
     if !output.status.success() {
         bail!(
-            "git diff {base} {head} failed: {}",
+            "git diff-tree {base} {head} failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
@@ -78,20 +79,19 @@ pub fn patch_id(dir: &Path, base: &str, head: &str) -> Result<String> {
     let diff = git(
         dir,
         &[
-            "diff",
+            "diff-tree",
+            "-r",
+            "-p",
             // without --binary all binary changes hash identically
             "--binary",
             "--no-renames",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
             base,
             head,
         ],
     )?;
     if !diff.status.success() {
         bail!(
-            "git diff {base} {head} failed: {}",
+            "git diff-tree {base} {head} failed: {}",
             String::from_utf8_lossy(&diff.stderr).trim()
         );
     }
@@ -132,10 +132,41 @@ pub fn patch_id(dir: &Path, base: &str, head: &str) -> Result<String> {
         .to_owned())
 }
 
+// plumbing only: porcelain commands like `git diff` honor user config such as
+// `diff.ignoreSubmodules`, which can hide changes
 fn git(dir: &Path, args: &[&str]) -> Result<Output> {
     Command::new("git")
         .args(args)
         .current_dir(dir)
         .output()
         .context("failed to run git")
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+
+    use super::{changed_files, patch_id};
+    use crate::plan::tests::{commit_all, git, write_files};
+
+    #[test]
+    fn diffs_ignore_porcelain_config() -> Result<()> {
+        let dir = tempfile::Builder::default().prefix("monoplan").tempdir()?;
+        let root = dir.path();
+        git(root, &["init", "-q", "-b", "main"])?;
+        write_files(root, &[("a/src", "")])?;
+        let base = commit_all(root, "initial")?;
+        let submodule = format!("160000,{base},mod");
+        git(root, &["update-index", "--add", "--cacheinfo", &submodule])?;
+        git(root, &["commit", "-q", "-m", "add submodule"])?;
+        let head = git(root, &["rev-parse", "HEAD"])?;
+
+        let unconfigured = patch_id(root, &base, &head)?;
+        git(root, &["config", "diff.ignoreSubmodules", "all"])?;
+        git(root, &["config", "diff.submodule", "log"])?;
+
+        assert_eq!(vec!["mod"], changed_files(root, &base, &head)?);
+        assert_eq!(unconfigured, patch_id(root, &base, &head)?);
+        Ok(())
+    }
 }
