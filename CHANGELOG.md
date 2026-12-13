@@ -1,6 +1,36 @@
 # Changelog
 
 
+## 2.3.0 - 2026-12-13
+
+- improvement: fail on unknown keys, unknown languages, invalid regexes and
+  wrong types in `Depsfile` and `.monodeps.yaml`
+- improvement: match `regex` dependencies against paths relative to the target
+  directory instead of absolute paths
+- improvement: match peer dependencies by service contents, paths and
+  globs/regexes referring to a service directory, a directory inside it or a
+  directory containing it refer to that service, file references do not
+- improvement: resolve C# project references transitively including their
+  protobuf and other items, referenced projects no longer make a service depend
+  on the whole service owning them
+- improvement: match Go and protobuf imports on path boundaries only
+- improvement: support `-include`/`sinclude` and trailing comments in Makefiles
+- improvement: support lists of `uv` sources in Python
+- improvement: accept both quote styles in justfiles and protobuf, support
+  `public`/`weak` protobuf imports
+- improvement: an unparsable analyzer input file only loses its own
+  dependencies
+- improvement: `monoplan` fixes and hardening
+  - fall back to a full plan if the previous base was rewritten
+  - fail plans in shallow clones without history
+  - require git 2.39 for `--base`
+  - whitespace-only changes no longer reuse a previous delta state
+  - fail rendering of jobs that were not probed
+  - GitLab: mark generated `needs` as optional, await earlier jobs of a
+    service after skipped templates or templates dropped via `rules`
+- internal: update dependencies
+
+
 ## 2.2.1 - 2026-12-07
 
 - feature: add `monoplan` support for conditional templates in GitLab
