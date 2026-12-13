@@ -440,7 +440,7 @@ pub mod tests {
         let base = commit_all(root, "initial")?;
 
         git(root, &["checkout", "-q", "-b", "feature"])?;
-        write_files(root, &[("a/src", "")])?;
+        write_files(root, &[("a/src", "x y\n")])?;
         let old_head = commit_all(root, "change a")?;
 
         let ctx = mk_context(root)?;
@@ -536,6 +536,11 @@ pub mod tests {
             assert_eq!(vec!["./a", "./b"], paths(&full));
             assert_eq!((0, now), (next.chain, next.full_build_at));
         }
+
+        write_files(root, &[("a/src", "xy\n")])?;
+        git(root, &["commit", "-q", "-a", "--amend", "--no-edit"])?;
+        let (whitespace, _) = plan(&next, false, 1060)?;
+        assert_eq!(Mode::Full, whitespace.mode, "{}", whitespace.reason);
 
         let unknown = State {
             base: "0".repeat(40),

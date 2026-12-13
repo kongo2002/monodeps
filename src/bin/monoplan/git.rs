@@ -85,7 +85,9 @@ pub fn patch_id(dir: &Path, base: &str, head: &str) -> Result<String> {
     }
 
     let mut child = Command::new("git")
-        .args(["patch-id", "--stable"])
+        // --verbatim keeps whitespace-only changes distinct and is file order independent
+        // like --stable, which it excludes
+        .args(["patch-id", "--verbatim"])
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
